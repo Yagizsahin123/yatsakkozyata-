@@ -83,14 +83,14 @@ export default async function Dashboard({ searchParams }: PageProps<"/">) {
                   Sıradaki üretim: <b>{nextLabel(next)}</b>.
                 </>
               ) : (
-                "Henüz üretim yapılmadı; ilk günlük kontrolde başlayacak."
+                "Henüz üretim yapılmadı; ilk kontrolde başlayacak."
               )}
             </>
           ) : (
             "Otomatik üretim kapalı (Ayarlar'dan açabilirsiniz)."
           )}
         </p>
-        <p className="mt-1 text-xs text-gray-500">Onayınız olmadan hiçbir şey yayınlanmaz ve hiçbir reklam harcaması başlamaz.</p>
+        <p className="mt-1 text-xs text-gray-500">Otomatik üretim için panelin bilgisayarınızda açık olması gerekir. Onayınız olmadan hiçbir şey yayınlanmaz ve hiçbir reklam harcaması başlamaz.</p>
       </Card>
 
       {(pending?.length ?? 0) > 0 && (
@@ -127,7 +127,7 @@ export default async function Dashboard({ searchParams }: PageProps<"/">) {
 
 /** Saat hesabı render dışında: tarih geçtiyse bir sonraki günlük kontrolde üretilir. */
 function nextLabel(next: Date): string {
-  return next.getTime() < Date.now() ? "bir sonraki günlük kontrolde" : fmt(next);
+  return next.getTime() < Date.now() ? "bir sonraki kontrolde (panel açıkken saatte bir)" : fmt(next);
 }
 
 function Stat({ label, value, highlight }: { label: string; value: number; highlight?: boolean }) {

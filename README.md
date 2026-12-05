@@ -18,26 +18,40 @@ Tek kullanıcılı panel:
 
 ## Kurulum — adım adım
 
-Her adımda yalnızca hesap açıp anahtarları kopyalayacaksınız. Anahtarları **asla** mesaj veya e-postayla paylaşmayın. Yalnızca Vercel'in ortam değişkenleri ekranına girin.
+Her adımda yalnızca hesap açıp anahtarları kopyalayacaksınız. Anahtarları **asla** mesaj veya e-postayla paylaşmayın. Yalnızca bilgisayarınızdaki `.env.local` dosyasına yazın.
 
-### Aşama 0 — Altyapı (zorunlu)
+### Aşama 0 — Paneli kendi bilgisayarınızda çalıştırma
 
-1. **GitHub** hesabı açın ve bu klasörü yeni bir *private* depoya yükleyin.
-2. **Supabase** (supabase.com) hesabı açın.
-   - Yeni proje oluşturun. Bölge olarak *Frankfurt* önerilir.
-   - Sol menü → **SQL Editor** → `supabase/migrations/0001_init.sql` dosyasının tamamını yapıştırın → **Run**.
-   - **Project Settings → API** bölümünden şunları kopyalayın:
+Panel yalnızca sizin bilgisayarınızda çalışır. Vercel gerekmez.
+
+1. **Node.js** kurun: https://nodejs.org → **LTS** sürümünü indirip kurun. Kurulum sırasında hep "İleri" demeniz yeterli.
+2. **Kodu indirin:**
+   - GitHub'da depo sayfasını açın: https://github.com/Yagizsahin123/yatsakkozyata-
+   - Yeşil **Code** düğmesi → **Download ZIP**.
+   - ZIP'i bir klasöre çıkarın (örn. `Belgeler/yatsan-panel`).
+3. **Supabase** (supabase.com) hesabı açın. Veritabanı ve video depolama burada durur; Instagram ve Higgsfield videolara buradan erişir.
+   - **New project** ile proje oluşturun. Bölge olarak *Frankfurt* seçin.
+   - Sol menü → **SQL Editor** → `supabase/migrations/0001_init.sql` dosyasını Not Defteri ile açın, tamamını yapıştırın → **Run**.
+   - **Project Settings → API** bölümünden iki değeri alın:
      - `Project URL` → `SUPABASE_URL`
      - `service_role` anahtarı → `SUPABASE_SERVICE_ROLE_KEY` (gizli!)
-3. **Vercel** (vercel.com) hesabı açın.
-   - **Add New → Project** ile GitHub deposunu seçin → Deploy.
-   - ⚠️ Vercel'in ücretsiz (Hobby) planı ticari kullanıma kapalıdır. Mağaza için **Pro** plan gerekir.
-4. Vercel → Project → **Settings → Environment Variables** bölümüne `.env.example` içindeki değişkenleri girin. İlk etapta şunlar yeterli:
-   - `APP_URL` (Vercel'in verdiği adres, örn. `https://yatsan-panel.vercel.app`)
-   - `ADMIN_PASSWORD` (panel şifreniz)
-   - `SESSION_SECRET` ve `CRON_SECRET`: her biri için en az 32 karakterlik rastgele bir metin girin (örn. bir şifre yöneticisiyle üretin).
-   - `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`
-5. **Deployments → Redeploy**. Paneli açın, şifrenizle girin, **Görseller** sayfasından görsel yükleyin.
+4. **Ayar dosyasını hazırlayın:**
+   - Klasördeki `.env.example` dosyasının bir kopyasını oluşturun ve adını `.env.local` yapın.
+   - Not Defteri (Mac'te TextEdit) ile açıp şunları doldurun:
+     - `ADMIN_PASSWORD`: panel şifreniz
+     - `SESSION_SECRET` ve `CRON_SECRET`: her birine en az 32 karakterlik, rastgele harf ve rakamlardan oluşan bir metin
+     - `SUPABASE_URL` ve `SUPABASE_SERVICE_ROLE_KEY`
+   - `APP_URL=http://localhost:3000` olarak kalsın. `HF_WEBHOOK_SECRET` boş kalsın.
+   - ⚠️ **Windows:** Dosyanın adı `.env.local.txt` olmamalı. Kaydederken "Kayıt türü: **Tüm dosyalar**" seçin.
+5. **Başlatın:**
+   - **Windows:** `baslat.bat` dosyasına çift tıklayın.
+   - **Mac:** `baslat.command` dosyasına sağ tıklayın → **Aç**. İlk seferde güvenlik uyarısında da **Aç** deyin.
+   - İlk açılış birkaç dakika sürer. Sonra tarayıcıda http://localhost:3000 açılır. Şifrenizle girip **Görseller** sayfasından görsel yükleyin.
+
+> **Önemli:** Açılan siyah pencere açık kaldığı sürece panel çalışır.
+> - Otomatik üretim (3 günde bir) ve video durum kontrolleri yalnızca bu sırada yapılır: saatte bir üretim kontrolü, 5 dakikada bir durum kontrolü.
+> - Bilgisayar kapalıyken geçen sürede üretim yapılmaz. Panel tekrar açıldığında ilk kontrolde, aralık dolmuşsa yeni üretim başlar.
+> - Telegram bildirimindeki bağlantı yalnızca bu bilgisayarda açılır.
 
 ### Aşama 2 — Video ve metin üretimi
 
@@ -45,7 +59,6 @@ Her adımda yalnızca hesap açıp anahtarları kopyalayacaksınız. Anahtarlar�
 |---|---|---|
 | Anthropic (Claude) | console.anthropic.com → API Keys | `ANTHROPIC_API_KEY` |
 | Higgsfield | console.higgsfield.ai → API keys (bakiye yükleyin) | `HF_API_KEY_ID`, `HF_API_KEY_SECRET` |
-| Higgsfield webhook | console.higgsfield.ai → Settings → webhook signing secret (`whsec_…`) | `HF_WEBHOOK_SECRET` |
 
 Sonra **Ayarlar → “Güncel fiyatları Higgsfield'dan getir”** ile her modelin video başı fiyatını görüp seçin. Varsayılan model: *Kling 2.5 Turbo Standard*.
 
@@ -77,6 +90,16 @@ Sonra **Ayarlar → “Güncel fiyatları Higgsfield'dan getir”** ile her mode
 5. Reklam hesabında ödeme yöntemi tanımlı olmalı.
 6. **Ayarlar** sayfasında mağazanızın enlem/boylamını (Google Haritalar'dan) girin.
 
+### İleride: Vercel'e taşıma (isteğe bağlı)
+
+Paneli telefondan veya her yerden açmak isterseniz Vercel'e taşınabilir; kod hazır.
+
+1. vercel.com → GitHub deposunu **Import** edin.
+2. `.env.local` içindeki değişkenleri Vercel'e girin. `APP_URL` olarak Vercel'in verdiği adresi yazın.
+3. Higgsfield webhook sırrını (`HF_WEBHOOK_SECRET`) da ekleyin.
+
+Bu durumda zamanlayıcı olarak `vercel.json` içindeki günlük cron kullanılır. Not: Vercel'in ücretsiz planı ticari kullanıma kapalıdır.
+
 ### Aşama 6 — Google Ads / YouTube (henüz yok)
 
 Bu sürümde yok; ileride eklenecek. Google, Eylül 2026'da *developer token* sistemini kaldırdı; erişim artık Google Cloud projesine veriliyor. Google video reklamı için videonun önce YouTube'a yüklenmesi gerekir.
@@ -86,7 +109,7 @@ Bu sürümde yok; ileride eklenecek. Google, Eylül 2026'da *developer token* si
 ## Nasıl çalışır?
 
 ```
-Günlük cron (07:00 UTC = 10:00 TR)
+Zamanlayıcı (panel açıkken saatte bir; Vercel'de günde bir)
   ├─ Takılı işleri kontrol et (webhook gelmediyse yedek)
   ├─ Bekleyen Instagram paylaşımlarını tamamla
   └─ Son üretimden bu yana ≥ N gün geçtiyse:
@@ -106,7 +129,7 @@ Siz: Onayla → hedefleme önerileri (Claude, limitlere sıkıştırılmış)
 ```
 app/
   (panel)/            Özet, İçerikler, İçerik detay/onay, Görseller, Reklamlar, Ayarlar
-  api/cron/daily      Günlük zamanlayıcı (CRON_SECRET ile korunur)
+  api/cron/daily      Zamanlayıcının çağırdığı adres (CRON_SECRET ile korunur)
   api/webhooks/higgsfield  Video bitti bildirimi (imza doğrulamalı)
   api/images          Görsel yükleme
   actions.ts          Tüm panel işlemleri (her biri oturumu yeniden doğrular)
@@ -116,7 +139,10 @@ lib/
   higgsfield.ts       Video API + model listesi
   claude.ts           Metin ve hedefleme önerileri
   meta.ts             Instagram/Facebook Reels + Marketing API
+  local-scheduler.ts  Bilgisayarınızda çalışan zamanlayıcı
   telegram.ts, storage.ts, supabase.ts, session.ts
+instrumentation.ts    Panel açılınca zamanlayıcıyı başlatır
+baslat.bat / baslat.command   Çift tıklayarak başlatma
 supabase/migrations/  Veritabanı şeması
 vercel.json           Cron tanımı
 ```

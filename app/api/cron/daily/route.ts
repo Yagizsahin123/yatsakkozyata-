@@ -11,6 +11,8 @@ export async function GET(request: Request) {
     return Response.json({ error: "Yetkisiz" }, { status: 401 });
   }
 
+  // ?only=poll → yalnızca durum kontrolü (yerel zamanlayıcı 5 dk'da bir çağırır)
+  const onlyPoll = new URL(request.url).searchParams.get("only") === "poll";
   const report: Record<string, unknown> = {};
   try {
     report.poll = await pollInProgress("cron");
@@ -22,11 +24,16 @@ export async function GET(request: Request) {
   } catch (e) {
     report.publishError = errorMessage(e);
   }
+  if (onlyPoll) return Response.json({ ok: true, ...report });
   try {
     report.auto = await maybeAutoGenerate();
   } catch (e) {
     report.autoError = errorMessage(e);
   }
-  await audit("cron", "cron.daily", null, report);
+  // Kayıt defterini doldurmamak için yalnızca bir şey olduysa yaz.
+  const auto = report.auto as { started?: string } | undefined;
+  if (auto?.started || report.pollError || report.publishError || report.autoError) {
+    await audit("cron", "cron.run", null, report);
+  }
   return Response.json({ ok: true, ...report });
 }
