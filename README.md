@@ -1,36 +1,130 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Yatsan Kozyatağı — Otomatik Video İçerik ve Reklam Paneli
 
-## Getting Started
+Tek kullanıcılı panel:
 
-First, run the development server:
+- Görsel yüklersiniz.
+- Sistem 3 günde bir (ayarlanabilir) bir görselden Higgsfield ile kısa dikey video üretir.
+- Claude, açıklamayı, hashtag'leri ve reklam metinlerini yazar.
+- Size Telegram'dan haber verilir.
+- Siz panelden **onaylar / reddeder / notla yeniden ürettirirsiniz**.
+- Onaydan sonra hedefleme önerileri gelir. Paylaşım ve reklam ayrı adımlardır.
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+> **Güvenlik kuralları (kodda zorunlu):**
+> - Onaylanmamış içerik hiçbir yerde yayınlanamaz.
+> - Reklamlar Meta'da her zaman **DURAKLATILMIŞ** oluşturulur. Ancak onay kutusunu işaretleyip “Reklamı başlat”a bastığınızda harcama başlar.
+> - Günlük, toplam ve süre limitleri sunucu tarafında kontrol edilir.
+
+---
+
+## Kurulum — adım adım
+
+Her adımda yalnızca hesap açıp anahtarları kopyalayacaksınız. Anahtarları **asla** mesaj veya e-postayla paylaşmayın. Yalnızca Vercel'in ortam değişkenleri ekranına girin.
+
+### Aşama 0 — Altyapı (zorunlu)
+
+1. **GitHub** hesabı açın ve bu klasörü yeni bir *private* depoya yükleyin.
+2. **Supabase** (supabase.com) hesabı açın.
+   - Yeni proje oluşturun. Bölge olarak *Frankfurt* önerilir.
+   - Sol menü → **SQL Editor** → `supabase/migrations/0001_init.sql` dosyasının tamamını yapıştırın → **Run**.
+   - **Project Settings → API** bölümünden şunları kopyalayın:
+     - `Project URL` → `SUPABASE_URL`
+     - `service_role` anahtarı → `SUPABASE_SERVICE_ROLE_KEY` (gizli!)
+3. **Vercel** (vercel.com) hesabı açın.
+   - **Add New → Project** ile GitHub deposunu seçin → Deploy.
+   - ⚠️ Vercel'in ücretsiz (Hobby) planı ticari kullanıma kapalıdır. Mağaza için **Pro** plan gerekir.
+4. Vercel → Project → **Settings → Environment Variables** bölümüne `.env.example` içindeki değişkenleri girin. İlk etapta şunlar yeterli:
+   - `APP_URL` (Vercel'in verdiği adres, örn. `https://yatsan-panel.vercel.app`)
+   - `ADMIN_PASSWORD` (panel şifreniz)
+   - `SESSION_SECRET` ve `CRON_SECRET`: her biri için en az 32 karakterlik rastgele bir metin girin (örn. bir şifre yöneticisiyle üretin).
+   - `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`
+5. **Deployments → Redeploy**. Paneli açın, şifrenizle girin, **Görseller** sayfasından görsel yükleyin.
+
+### Aşama 2 — Video ve metin üretimi
+
+| Hesap | Nereden | Değişken |
+|---|---|---|
+| Anthropic (Claude) | console.anthropic.com → API Keys | `ANTHROPIC_API_KEY` |
+| Higgsfield | console.higgsfield.ai → API keys (bakiye yükleyin) | `HF_API_KEY_ID`, `HF_API_KEY_SECRET` |
+| Higgsfield webhook | console.higgsfield.ai → Settings → webhook signing secret (`whsec_…`) | `HF_WEBHOOK_SECRET` |
+
+Sonra **Ayarlar → “Güncel fiyatları Higgsfield'dan getir”** ile her modelin video başı fiyatını görüp seçin. Varsayılan model: *Kling 2.5 Turbo Standard*.
+
+### Aşama 3 — Telegram bildirimi
+
+1. Telegram'da **@BotFather** → `/newbot` → bota bir ad verin. Verilen token → `TELEGRAM_BOT_TOKEN`
+2. Botunuza bir mesaj yazın (örn. “merhaba”).
+3. Tarayıcıda `https://api.telegram.org/bot<TOKEN>/getUpdates` adresini açın. `"chat":{"id":…}` içindeki sayı → `TELEGRAM_CHAT_ID`
+
+### Aşama 4–5 — Meta (Instagram/Facebook paylaşım + reklam)
+
+Ön koşullar:
+
+- Instagram hesabınız **Profesyonel (İşletme)** hesap olmalı ve Facebook Sayfanıza bağlı olmalı.
+- Sayfa ve reklam hesabı **Meta Business** (business.facebook.com) altında olmalı.
+
+1. developers.facebook.com → **Uygulama oluştur** → tür: *Business*. Uygulamayı Business hesabınıza bağlayın.
+2. business.facebook.com → **Ayarlar → Kullanıcılar → Sistem kullanıcıları**.
+   - Bir *Admin* sistem kullanıcısı ekleyin.
+   - Bu kullanıcıya Sayfanızı, Instagram hesabınızı ve reklam hesabınızı **tam yetkiyle** atayın.
+3. Aynı ekrandan **Token oluştur** → uygulamanızı seçin.
+   - Süresi: **hiç dolmasın**.
+   - İzinler: `pages_show_list`, `pages_read_engagement`, `pages_manage_posts`, `instagram_basic`, `instagram_content_publish`, `ads_management`, `business_management`
+   - Oluşan token → `META_ACCESS_TOKEN`
+4. Kimlik numaraları:
+   - Sayfa kimliği → `META_PAGE_ID`
+   - Instagram hesap kimliği → `META_IG_USER_ID` (Business ayarları → Instagram hesapları)
+   - Reklam hesabı numarası → `META_AD_ACCOUNT_ID`
+5. Reklam hesabında ödeme yöntemi tanımlı olmalı.
+6. **Ayarlar** sayfasında mağazanızın enlem/boylamını (Google Haritalar'dan) girin.
+
+### Aşama 6 — Google Ads / YouTube (henüz yok)
+
+Bu sürümde yok; ileride eklenecek. Google, Eylül 2026'da *developer token* sistemini kaldırdı; erişim artık Google Cloud projesine veriliyor. Google video reklamı için videonun önce YouTube'a yüklenmesi gerekir.
+
+---
+
+## Nasıl çalışır?
+
+```
+Günlük cron (07:00 UTC = 10:00 TR)
+  ├─ Takılı işleri kontrol et (webhook gelmediyse yedek)
+  ├─ Bekleyen Instagram paylaşımlarını tamamla
+  └─ Son üretimden bu yana ≥ N gün geçtiyse:
+        görsel seç → Claude: video komutu + metinler → Higgsfield'a gönder
+Higgsfield bitince webhook → video Supabase'e kopyalanır → "Onay bekliyor" → Telegram
+Siz: Onayla → hedefleme önerileri (Claude, limitlere sıkıştırılmış)
+     → "Şimdi paylaş" (IG/FB Reels)
+     → "Reklamı hazırla" (Meta'da DURAKLATILMIŞ) → kutu + "Reklamı başlat"
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+- Görseller yüklenirken 1080×1920 dikey kopyası otomatik hazırlanır. Ürün kırpılmaz; arka plan bulanıklaştırılır.
+- Higgsfield çıktıları 7 gün sonra silindiği için videolar hemen Supabase'e kopyalanır.
+- Tüm adımlar **Özet → Son işlemler** listesine kaydedilir.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Klasör yapısı
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```
+app/
+  (panel)/            Özet, İçerikler, İçerik detay/onay, Görseller, Reklamlar, Ayarlar
+  api/cron/daily      Günlük zamanlayıcı (CRON_SECRET ile korunur)
+  api/webhooks/higgsfield  Video bitti bildirimi (imza doğrulamalı)
+  api/images          Görsel yükleme
+  actions.ts          Tüm panel işlemleri (her biri oturumu yeniden doğrular)
+lib/
+  pipeline.ts         Üretim → onay → yayın → reklam akışı
+  guards.ts           "Onaysız yayın yok" ve bütçe limitleri
+  higgsfield.ts       Video API + model listesi
+  claude.ts           Metin ve hedefleme önerileri
+  meta.ts             Instagram/Facebook Reels + Marketing API
+  telegram.ts, storage.ts, supabase.ts, session.ts
+supabase/migrations/  Veritabanı şeması
+vercel.json           Cron tanımı
+```
 
-## Learn More
+## Yerelde çalıştırma (geliştirici için)
 
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+```bash
+cp .env.example .env.local   # doldurun
+npm install
+npm run dev
+```

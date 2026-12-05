@@ -1,9 +1,8 @@
 import type { NextConfig } from "next";
 
+// Not: Bu tek kullanıcılı, tamamen dinamik bir yönetim paneli olduğu için
+// Cache Components / Partial Prefetching kapalı tutuluyor (klasik dinamik model).
 const nextConfig: NextConfig = {
-  /* config options here */
-  cacheComponents: true,
-  partialPrefetching: true,
   turbopack: {
     rules: {
       "*.css": {
@@ -12,6 +11,7 @@ const nextConfig: NextConfig = {
       },
     },
   },
+  serverExternalPackages: ["sharp"],
 };
 
 export default nextConfig;
