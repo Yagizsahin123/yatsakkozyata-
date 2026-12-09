@@ -69,6 +69,7 @@ export async function refreshStatus(formData: FormData) {
   try {
     const r = await P.pollInProgress("admin");
     await P.resumePublications("admin");
+    await P.resumePostPublications("admin");
     back(from, "msg", `Durum güncellendi (${r.checked} video kontrol edildi).`);
   } catch (e) {
     back(from, "err", errorMessage(e));
@@ -174,10 +175,12 @@ export async function publish(formData: FormData) {
 export async function createAd(formData: FormData) {
   await requireAdmin();
   const id = str(formData, "id");
+  const isPost = str(formData, "source") === "post";
+  const path = isPost ? `/posts/${id}` : `/content/${id}`;
   const objective = str(formData, "objective") === "traffic" ? "traffic" : "awareness";
   const gender = (["all", "female", "male"] as const).find((g) => g === str(formData, "gender")) ?? "all";
   try {
-    await P.createAdDraft(id, {
+    await P.createAdDraft(isPost ? { kind: "post", id } : { kind: "generation", id }, {
       targetingOptionId: str(formData, "optionId") || null,
       objective,
       radius_km: num(formData, "radius_km"),
@@ -188,32 +191,32 @@ export async function createAd(formData: FormData) {
       duration_days: int(formData, "duration_days"),
     });
   } catch (e) {
-    back(`/content/${id}`, "err", errorMessage(e));
+    back(path, "err", errorMessage(e));
   }
-  back(`/content/${id}`, "msg", "Reklam Meta'da DURAKLATILMIŞ olarak hazırlandı. Harcama başlamadı. Başlatmak için aşağıdan onay verin.");
+  back(path, "msg", "Reklam Meta'da DURAKLATILMIŞ olarak hazırlandı. Harcama başlamadı. Başlatmak için aşağıdan onay verin.");
 }
 
 export async function retryAd(formData: FormData) {
   await requireAdmin();
-  const id = str(formData, "id");
+  const from = str(formData, "from") || "/campaigns";
   try {
     await P.buildPausedAd(str(formData, "adId"));
   } catch (e) {
-    back(`/content/${id}`, "err", errorMessage(e));
+    back(from, "err", errorMessage(e));
   }
-  back(`/content/${id}`, "msg", "Reklam duraklatılmış olarak hazırlandı.");
+  back(from, "msg", "Reklam duraklatılmış olarak hazırlandı.");
 }
 
 export async function activateAd(formData: FormData) {
   await requireAdmin();
-  const id = str(formData, "id");
-  if (!bool(formData, "confirm")) back(`/content/${id}`, "err", "Reklamı başlatmak için onay kutusunu işaretleyin.");
+  const from = str(formData, "from") || "/campaigns";
+  if (!bool(formData, "confirm")) back(from, "err", "Reklamı başlatmak için onay kutusunu işaretleyin.");
   try {
     await P.activateAd(str(formData, "adId"), int(formData, "total"));
   } catch (e) {
-    back(`/content/${id}`, "err", errorMessage(e));
+    back(from, "err", errorMessage(e));
   }
-  back(`/content/${id}`, "msg", "Reklam başlatıldı.");
+  back(from, "msg", "Reklam başlatıldı.");
 }
 
 export async function pauseAd(formData: FormData) {
@@ -236,6 +239,89 @@ export async function refreshInsights(formData: FormData) {
     back(from, "err", errorMessage(e));
   }
   back(from, "msg", "Harcama bilgisi güncellendi.");
+}
+
+// ---------------------------------------------------------------------------
+// Paylaşımlar (kendi yüklediğiniz fotoğraf/videolar)
+// ---------------------------------------------------------------------------
+export type UploadSlot = { id: string; path: string; uploadUrl: string; thumbPath: string | null; thumbUploadUrl: string | null };
+
+/** Tarayıcı dosyayı doğrudan depolamaya yükleyebilsin diye tek kullanımlık bağlantı verir. */
+export async function requestUpload(contentType: string, size: number): Promise<{ ok: true; slot: UploadSlot } | { ok: false; error: string }> {
+  await requireAdmin();
+  try {
+    return { ok: true, slot: await P.createUploadSlot({ contentType, size }) };
+  } catch (e) {
+    return { ok: false, error: errorMessage(e) };
+  }
+}
+
+export async function finishUpload(o: {
+  id: string;
+  path: string;
+  contentType: string;
+  name: string;
+  size: number;
+  thumbPath: string | null;
+  note: string;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  await requireAdmin();
+  try {
+    await P.registerPost(o);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: errorMessage(e) };
+  }
+}
+
+export async function savePost(formData: FormData) {
+  await requireAdmin();
+  const id = str(formData, "id");
+  try {
+    await P.savePostText(id, str(formData, "caption"), str(formData, "note"));
+  } catch (e) {
+    back(`/posts/${id}`, "err", errorMessage(e));
+  }
+  back(`/posts/${id}`, "msg", "Kaydedildi.");
+}
+
+export async function suggestPostCaption(formData: FormData) {
+  await requireAdmin();
+  const id = str(formData, "id");
+  try {
+    // Önce notu kaydet ki Claude dikkate alsın
+    await P.savePostText(id, str(formData, "caption"), str(formData, "note"));
+    await P.suggestCaptionForPost(id);
+  } catch (e) {
+    back(`/posts/${id}`, "err", errorMessage(e));
+  }
+  back(`/posts/${id}`, "msg", "Claude yeni bir açıklama önerdi. Dilediğiniz gibi düzenleyebilirsiniz.");
+}
+
+export async function publishPost(formData: FormData) {
+  await requireAdmin();
+  const id = str(formData, "id");
+  const platforms = (["instagram", "facebook"] as const).filter((p) => bool(formData, p));
+  if (!platforms.length) back(`/posts/${id}`, "err", "En az bir platform seçin.");
+  let results: string[];
+  try {
+    await P.savePostText(id, str(formData, "caption"), str(formData, "note")).catch(() => {});
+    results = await P.approveAndPublishPost(id, [...platforms]);
+  } catch (e) {
+    back(`/posts/${id}`, "err", errorMessage(e));
+  }
+  back(`/posts/${id}`, results.some((r) => r.includes("HATA")) ? "err" : "msg", results.join(" · "));
+}
+
+export async function deletePost(formData: FormData) {
+  await requireAdmin();
+  const id = str(formData, "id");
+  try {
+    await P.deletePost(id);
+  } catch (e) {
+    back(`/posts/${id}`, "err", errorMessage(e));
+  }
+  back("/posts", "msg", "Silindi.");
 }
 
 // ---------------------------------------------------------------------------
@@ -300,8 +386,10 @@ export async function saveSettings(formData: FormData) {
     max_daily_budget_try: int(formData, "max_daily_budget_try"),
     max_campaign_total_try: int(formData, "max_campaign_total_try"),
     max_campaign_days: int(formData, "max_campaign_days"),
+    instagram_budget_share: int(formData, "instagram_budget_share"),
     updated_at: new Date().toISOString(),
   };
+  if (patch.instagram_budget_share! < 0 || patch.instagram_budget_share! > 100) back("/settings", "err", "Instagram payı 0-100 arasında olmalı.");
   for (const [k, v] of Object.entries(patch)) {
     if (typeof v === "number" && !Number.isFinite(v)) back("/settings", "err", `Geçersiz sayı: ${k}`);
   }

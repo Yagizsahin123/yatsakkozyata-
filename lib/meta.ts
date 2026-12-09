@@ -85,6 +85,17 @@ export async function igCreateReelContainer(o: { videoUrl: string; caption: stri
   return r.id;
 }
 
+/** Instagram fotoğraf gönderisi için konteyner (yalnızca JPEG, oran 4:5 – 1.91:1). */
+export async function igCreateImageContainer(o: { imageUrl: string; caption: string; aiLabel: boolean }): Promise<string> {
+  const r = await graph<{ id: string }>(
+    "POST",
+    `${requireEnv("META_IG_USER_ID")}/media`,
+    { image_url: o.imageUrl, caption: o.caption, is_ai_generated: o.aiLabel ? true : undefined },
+    { accessToken: await pageToken() },
+  );
+  return r.id;
+}
+
 export type IgContainerStatus = "IN_PROGRESS" | "FINISHED" | "ERROR" | "EXPIRED" | "PUBLISHED";
 
 export async function igContainerStatus(containerId: string): Promise<IgContainerStatus> {
@@ -146,6 +157,17 @@ export async function fbPublishReel(o: { videoUrl: string; description: string }
   return start.video_id;
 }
 
+/** Facebook Sayfasına fotoğraf paylaşır. */
+export async function fbPublishPhoto(o: { imageUrl: string; message: string }): Promise<{ postId: string }> {
+  const r = await graph<{ id: string; post_id?: string }>(
+    "POST",
+    `${requireEnv("META_PAGE_ID")}/photos`,
+    { url: o.imageUrl, message: o.message, published: true },
+    { accessToken: await pageToken() },
+  );
+  return { postId: r.post_id ?? r.id };
+}
+
 export async function fbVideoStatus(videoId: string): Promise<{ status: string; permalink: string | null; error?: string }> {
   const r = await graph<{
     status?: { video_status?: string; processing_phase?: { error?: { message?: string } }; publishing_phase?: { error?: { message?: string } } };
@@ -195,10 +217,15 @@ export async function waitAdVideoReady(videoId: string, timeoutMs: number): Prom
   return false;
 }
 
+export type AdMedia =
+  | { kind: "video"; videoId: string; thumbnailUrl: string }
+  | { kind: "image"; imageUrl: string };
+
 export type AdPlan = {
   name: string;
   objective: "awareness" | "traffic";
-  dailyBudgetMinor: number;
+  dailyBudgetMinor: number; // toplam günlük bütçe (en küçük para birimi)
+  instagramShare: number; // 0-100: bütçenin Instagram'a giden yüzdesi
   endTime: Date;
   lat: number;
   lng: number;
@@ -206,18 +233,38 @@ export type AdPlan = {
   ageMin: number;
   ageMax: number;
   gender: "all" | "female" | "male";
-  videoId: string;
-  thumbnailUrl: string;
+  media: AdMedia;
   primaryText: string;
   headline: string;
   link?: string;
   idempotencyBase: string;
 };
 
-/** Kampanya + reklam seti + kreatif + reklam oluşturur. HEPSİ PAUSED (harcama yok). */
-export async function createPausedAd(p: AdPlan): Promise<{ campaignId: string; adsetId: string; creativeId: string; adId: string }> {
+/** Toplam günlük bütçeyi Instagram / Facebook olarak böler (en küçük birimde, toplam korunur). */
+export function splitBudget(totalMinor: number, instagramShare: number): { instagram: number; facebook: number } {
+  const share = Math.min(100, Math.max(0, instagramShare));
+  const instagram = Math.round((totalMinor * share) / 100);
+  return { instagram, facebook: totalMinor - instagram };
+}
+
+export type PausedAdIds = {
+  campaignId: string;
+  creativeId: string;
+  instagram: { adsetId: string; adId: string } | null;
+  facebook: { adsetId: string; adId: string } | null;
+};
+
+/**
+ * Kampanya + kreatif + platform başına bir reklam seti ve reklam oluşturur. HEPSİ PAUSED (harcama yok).
+ * Meta tek reklam setinde platformlara yüzdeyle bütçe ayırmaya izin vermediği için Instagram ve
+ * Facebook ayrı reklam setlerinde, bütçe ayarlardaki orana göre bölünerek kurulur.
+ */
+export async function createPausedAd(p: AdPlan): Promise<PausedAdIds> {
   const isTraffic = p.objective === "traffic";
   if (isTraffic && !p.link) throw new Error("Trafik hedefi için Ayarlar'da web sitesi adresi gerekli.");
+  const split = splitBudget(p.dailyBudgetMinor, p.instagramShare);
+  const igId = optionalEnv("META_IG_USER_ID");
+  if (split.instagram > 0 && !igId) throw new Error("Instagram reklamı için META_IG_USER_ID gerekli.");
 
   const campaign = await graph<{ id: string }>(
     "POST",
@@ -232,51 +279,29 @@ export async function createPausedAd(p: AdPlan): Promise<{ campaignId: string; a
     { idempotencyKey: `${p.idempotencyBase}-c` },
   );
 
-  const targeting: Record<string, unknown> = {
-    geo_locations: {
-      custom_locations: [{ latitude: p.lat, longitude: p.lng, radius: p.radiusKm, distance_unit: "kilometer" }],
-      location_types: ["home", "recent"],
-    },
-    age_min: p.ageMin,
-    age_max: p.ageMax,
-    publisher_platforms: ["facebook", "instagram"],
-    // Seçtiğiniz hedeflemeye sadık kalınsın (Advantage+ kitle genişletmesi kapalı).
-    targeting_automation: { advantage_audience: 0 },
-  };
-  if (p.gender === "male") targeting.genders = [1];
-  if (p.gender === "female") targeting.genders = [2];
-
-  const adset = await graph<{ id: string }>(
-    "POST",
-    `${act()}/adsets`,
-    {
-      name: `${p.name} – Reklam seti`,
-      campaign_id: campaign.id,
-      daily_budget: p.dailyBudgetMinor,
-      billing_event: "IMPRESSIONS",
-      optimization_goal: isTraffic ? "LINK_CLICKS" : "REACH",
-      bid_strategy: "LOWEST_COST_WITHOUT_CAP",
-      destination_type: isTraffic ? "WEBSITE" : undefined,
-      start_time: Math.floor(Date.now() / 1000),
-      end_time: Math.floor(p.endTime.getTime() / 1000),
-      targeting,
-      status: "PAUSED",
-    },
-    { idempotencyKey: `${p.idempotencyBase}-s` },
-  );
-
-  const videoData: Record<string, unknown> = {
-    video_id: p.videoId,
-    image_url: p.thumbnailUrl,
-    message: p.primaryText,
-    title: p.headline,
-  };
-  if (p.link) videoData.call_to_action = { type: "LEARN_MORE", value: { link: p.link } };
-
-  const objectStorySpec: Record<string, unknown> = { page_id: requireEnv("META_PAGE_ID"), video_data: videoData };
-  const igId = optionalEnv("META_IG_USER_ID");
+  // Kreatif (iki reklam setinde de aynı kreatif kullanılır)
+  const cta = p.link ? { type: "LEARN_MORE", value: { link: p.link } } : undefined;
+  const objectStorySpec: Record<string, unknown> = { page_id: requireEnv("META_PAGE_ID") };
   if (igId) objectStorySpec.instagram_user_id = igId;
-
+  if (p.media.kind === "video") {
+    objectStorySpec.video_data = {
+      video_id: p.media.videoId,
+      image_url: p.media.thumbnailUrl,
+      message: p.primaryText,
+      title: p.headline,
+      ...(cta ? { call_to_action: cta } : {}),
+    };
+  } else {
+    // Fotoğraf reklamı: link_data (görsel + bağlantı). Web sitesi yoksa Facebook sayfanıza yönlenir.
+    const link = p.link ?? `https://www.facebook.com/${requireEnv("META_PAGE_ID")}`;
+    objectStorySpec.link_data = {
+      picture: p.media.imageUrl,
+      link,
+      message: p.primaryText,
+      name: p.headline,
+      call_to_action: { type: "LEARN_MORE", value: { link } },
+    };
+  }
   const creative = await graph<{ id: string }>(
     "POST",
     `${act()}/adcreatives`,
@@ -284,14 +309,52 @@ export async function createPausedAd(p: AdPlan): Promise<{ campaignId: string; a
     { idempotencyKey: `${p.idempotencyBase}-k` },
   );
 
-  const ad = await graph<{ id: string }>(
-    "POST",
-    `${act()}/ads`,
-    { name: `${p.name} – Reklam`, adset_id: adset.id, creative: { creative_id: creative.id }, status: "PAUSED" },
-    { idempotencyKey: `${p.idempotencyBase}-a` },
-  );
+  const baseTargeting: Record<string, unknown> = {
+    geo_locations: {
+      custom_locations: [{ latitude: p.lat, longitude: p.lng, radius: p.radiusKm, distance_unit: "kilometer" }],
+      location_types: ["home", "recent"],
+    },
+    age_min: p.ageMin,
+    age_max: p.ageMax,
+    // Seçtiğiniz hedeflemeye sadık kalınsın (Advantage+ kitle genişletmesi kapalı).
+    targeting_automation: { advantage_audience: 0 },
+  };
+  if (p.gender === "male") baseTargeting.genders = [1];
+  if (p.gender === "female") baseTargeting.genders = [2];
 
-  return { campaignId: campaign.id, adsetId: adset.id, creativeId: creative.id, adId: ad.id };
+  const makeAdset = async (platform: "instagram" | "facebook", budget: number) => {
+    if (budget <= 0) return null;
+    const label = platform === "instagram" ? "Instagram" : "Facebook";
+    const adset = await graph<{ id: string }>(
+      "POST",
+      `${act()}/adsets`,
+      {
+        name: `${p.name} – ${label}`,
+        campaign_id: campaign.id,
+        daily_budget: budget,
+        billing_event: "IMPRESSIONS",
+        optimization_goal: isTraffic ? "LINK_CLICKS" : "REACH",
+        bid_strategy: "LOWEST_COST_WITHOUT_CAP",
+        destination_type: isTraffic ? "WEBSITE" : undefined,
+        start_time: Math.floor(Date.now() / 1000),
+        end_time: Math.floor(p.endTime.getTime() / 1000),
+        targeting: { ...baseTargeting, publisher_platforms: [platform] },
+        status: "PAUSED",
+      },
+      { idempotencyKey: `${p.idempotencyBase}-s-${platform}` },
+    );
+    const ad = await graph<{ id: string }>(
+      "POST",
+      `${act()}/ads`,
+      { name: `${p.name} – ${label} reklamı`, adset_id: adset.id, creative: { creative_id: creative.id }, status: "PAUSED" },
+      { idempotencyKey: `${p.idempotencyBase}-a-${platform}` },
+    );
+    return { adsetId: adset.id, adId: ad.id };
+  };
+
+  const instagram = await makeAdset("instagram", split.instagram);
+  const facebook = await makeAdset("facebook", split.facebook);
+  return { campaignId: campaign.id, creativeId: creative.id, instagram, facebook };
 }
 
 /** Durum değiştirir (ACTIVE / PAUSED). */

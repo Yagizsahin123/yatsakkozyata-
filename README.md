@@ -1,13 +1,13 @@
 # Yatsan Kozyatağı — Otomatik Video İçerik ve Reklam Paneli
 
-Tek kullanıcılı panel:
+Tek kullanıcılı panel. **Şu anki sürüm:**
 
-- Görsel yüklersiniz.
-- Sistem 3 günde bir (ayarlanabilir) bir görselden Higgsfield ile kısa dikey video üretir.
-- Claude, açıklamayı, hashtag'leri ve reklam metinlerini yazar.
-- Size Telegram'dan haber verilir.
-- Siz panelden **onaylar / reddeder / notla yeniden ürettirirsiniz**.
-- Onaydan sonra hedefleme önerileri gelir. Paylaşım ve reklam ayrı adımlardır.
+- Kendi fotoğraf ve videolarınızı yüklersiniz.
+- Açıklamayı yazarsınız veya isterseniz Claude yazar.
+- **Onayla ve paylaş** dediğinizde Instagram ve Facebook'ta paylaşılır.
+- İsterseniz aynı içerikten Meta reklamı hazırlarsınız. Bütçe her reklamda **%75 Instagram / %25 Facebook** olarak bölünür (Ayarlar'dan değiştirilebilir).
+
+**Sonra açılacak:** Higgsfield ile 3 günde bir otomatik video üretimi. Kodu hazır, Ayarlar'dan açılır.
 
 > **Güvenlik kuralları (kodda zorunlu):**
 > - Onaylanmamış içerik hiçbir yerde yayınlanamaz.
@@ -53,7 +53,13 @@ Panel yalnızca sizin bilgisayarınızda çalışır. Vercel gerekmez.
 > - Bilgisayar kapalıyken geçen sürede üretim yapılmaz. Panel tekrar açıldığında ilk kontrolde, aralık dolmuşsa yeni üretim başlar.
 > - Telegram bildirimindeki bağlantı yalnızca bu bilgisayarda açılır.
 
-### Aşama 2 — Video ve metin üretimi
+### Aşama 1 — Paylaşım için Meta bağlantısı
+
+Aşağıdaki "Aşama 4–5 — Meta" adımlarını yapın. Paylaşım ve reklam için gereken tek bağlantı budur.
+
+İsteğe bağlı: `ANTHROPIC_API_KEY` eklerseniz Claude açıklama önerebilir (console.anthropic.com → API Keys).
+
+### Aşama 2 — Video üretimi (sonra)
 
 | Hesap | Nereden | Değişken |
 |---|---|---|
@@ -108,6 +114,19 @@ Bu sürümde yok; ileride eklenecek. Google, Eylül 2026'da *developer token* si
 
 ## Nasıl çalışır?
 
+**Paylaşımlar (şu anki sürüm):**
+```
+Paylaşımlar → fotoğraf/video yükle (tarayıcıdan doğrudan Supabase'e, en fazla 50 MB)
+  ├─ Fotoğraf: JPEG'e çevrilir, Instagram'ın 4:5 – 1.91:1 oranına getirilir (kırpmadan, bulanık kenarla)
+  └─ Video: kapak karesi otomatik çıkarılır
+Açıklama yaz (veya "Claude yazsın") → "Onayla ve paylaş" → Instagram (Reels/fotoğraf) + Facebook
+Onaylı içerikte → "Reklamı hazırla" → Meta'da DURAKLATILMIŞ kampanya:
+  ├─ Instagram reklam seti: günlük bütçenin %75'i
+  └─ Facebook reklam seti:  günlük bütçenin %25'i
+→ onay kutusu + "Reklamı başlat" → harcama başlar
+```
+
+**Otomatik video üretimi (sonra açılacak):**
 ```
 Zamanlayıcı (panel açıkken saatte bir; Vercel'de günde bir)
   ├─ Takılı işleri kontrol et (webhook gelmediyse yedek)
@@ -128,13 +147,13 @@ Siz: Onayla → hedefleme önerileri (Claude, limitlere sıkıştırılmış)
 
 ```
 app/
-  (panel)/            Özet, İçerikler, İçerik detay/onay, Görseller, Reklamlar, Ayarlar
+  (panel)/            Özet, Paylaşımlar, Reklamlar, Ayarlar (+ video üretimi sayfaları, açılınca)
   api/cron/daily      Zamanlayıcının çağırdığı adres (CRON_SECRET ile korunur)
   api/webhooks/higgsfield  Video bitti bildirimi (imza doğrulamalı)
   api/images          Görsel yükleme
   actions.ts          Tüm panel işlemleri (her biri oturumu yeniden doğrular)
 lib/
-  pipeline.ts         Üretim → onay → yayın → reklam akışı
+  pipeline.ts         Paylaşım, üretim → onay → yayın → reklam akışı
   guards.ts           "Onaysız yayın yok" ve bütçe limitleri
   higgsfield.ts       Video API + model listesi
   claude.ts           Metin ve hedefleme önerileri

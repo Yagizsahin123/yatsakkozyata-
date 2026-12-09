@@ -1,6 +1,6 @@
 import { audit, errorMessage } from "@/lib/data";
 import { requireEnv } from "@/lib/env";
-import { maybeAutoGenerate, pollInProgress, resumePublications } from "@/lib/pipeline";
+import { maybeAutoGenerate, pollInProgress, resumePostPublications, resumePublications } from "@/lib/pipeline";
 
 export const maxDuration = 300;
 
@@ -21,6 +21,7 @@ export async function GET(request: Request) {
   }
   try {
     await resumePublications("cron");
+    await resumePostPublications("cron");
   } catch (e) {
     report.publishError = errorMessage(e);
   }

@@ -1,5 +1,5 @@
 import "server-only";
-import { generateCreative, suggestTargeting } from "./claude";
+import { generateCreative, suggestPostCaption, suggestTargeting } from "./claude";
 import {
   audit,
   errorMessage,
@@ -7,9 +7,12 @@ import {
   getSettings,
   IN_PROGRESS,
   updateGeneration,
+  adSourcePath,
   type AdCampaign,
   type Generation,
   type ImageRow,
+  type Post,
+  type PostPublication,
   type Publication,
   type TargetingOption,
 } from "./data";
@@ -17,7 +20,7 @@ import { appUrl, optionalEnv } from "./env";
 import { assertApproved, assertBudget, clampTargeting } from "./guards";
 import { estimateUsd, getModel, getRequestStatus, snapDuration, submitImageToVideo } from "./higgsfield";
 import * as meta from "./meta";
-import { uploadBuffer } from "./storage";
+import { downloadPath, prepareFeedImage, publicUrl, removePaths, signedUploadUrl, uploadBuffer } from "./storage";
 import { db, must } from "./supabase";
 import { notify } from "./telegram";
 
@@ -476,8 +479,251 @@ export async function resumePublications(actor: Actor): Promise<void> {
 }
 
 // ===========================================================================
-// 5) REKLAM — önce DURAKLATILMIŞ oluşturulur, ayrı onayla başlatılır
+// 5) KENDİ YÜKLEDİĞİNİZ FOTOĞRAF / VİDEO PAYLAŞIMLARI
 // ===========================================================================
+
+const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
+const VIDEO_TYPES = ["video/mp4", "video/quicktime"];
+export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // Supabase ücretsiz plan dosya sınırı
+
+async function getPost(id: string): Promise<Post> {
+  return must(await db().from("posts").select("*").eq("id", id).single(), "Paylaşım bulunamadı") as Post;
+}
+
+/** Tarayıcının dosyayı doğrudan depolamaya yüklemesi için yer ayırır. */
+export async function createUploadSlot(o: { contentType: string; size: number }) {
+  const isImage = IMAGE_TYPES.includes(o.contentType);
+  const isVideo = VIDEO_TYPES.includes(o.contentType);
+  if (!isImage && !isVideo) throw new Error("Desteklenmeyen dosya türü. Fotoğraf: JPEG/PNG/WebP, video: MP4/MOV.");
+  if (o.size > MAX_UPLOAD_BYTES) throw new Error("Dosya 50 MB'tan büyük. Lütfen daha küçük bir dosya yükleyin.");
+  const id = crypto.randomUUID();
+  const ext = isImage ? "upload" : o.contentType === "video/quicktime" ? "mov" : "mp4";
+  const path = `posts/${id}/original.${ext}`;
+  const slot = { id, path, uploadUrl: await signedUploadUrl(path), thumbPath: null as string | null, thumbUploadUrl: null as string | null };
+  if (isVideo) {
+    slot.thumbPath = `posts/${id}/thumb.jpg`;
+    slot.thumbUploadUrl = await signedUploadUrl(slot.thumbPath);
+  }
+  return slot;
+}
+
+/** Yükleme bitince kaydı oluşturur. Fotoğraflar Instagram'a uygun JPEG'e çevrilir. */
+export async function registerPost(o: {
+  id: string;
+  path: string;
+  contentType: string;
+  name: string;
+  size: number;
+  thumbPath: string | null;
+  note: string;
+}): Promise<string> {
+  if (!o.path.startsWith(`posts/${o.id}/`)) throw new Error("Geçersiz dosya yolu.");
+  const isVideo = VIDEO_TYPES.includes(o.contentType);
+  let mediaPath = o.path;
+  let width: number | null = null;
+  let height: number | null = null;
+  if (!isVideo) {
+    const prepared = await prepareFeedImage(await downloadPath(o.path));
+    mediaPath = `posts/${o.id}/image.jpg`;
+    await uploadBuffer(mediaPath, prepared.jpeg, "image/jpeg");
+    await removePaths([o.path]);
+    width = prepared.width;
+    height = prepared.height;
+  } else {
+    await downloadPath(o.path).then((b) => {
+      if (b.length > MAX_UPLOAD_BYTES) throw new Error("Video 50 MB'tan büyük.");
+    });
+  }
+  let thumbnailUrl: string | null = null;
+  if (o.thumbPath) {
+    if (!o.thumbPath.startsWith(`posts/${o.id}/`)) throw new Error("Geçersiz kapak yolu.");
+    thumbnailUrl = publicUrl(o.thumbPath);
+  }
+  const { error } = await db().from("posts").insert({
+    id: o.id,
+    media_type: isVideo ? "video" : "image",
+    storage_path: mediaPath,
+    media_url: publicUrl(mediaPath),
+    thumbnail_url: thumbnailUrl,
+    original_name: o.name.slice(0, 200),
+    size_bytes: o.size,
+    width,
+    height,
+    note: o.note.slice(0, 500),
+  });
+  if (error) throw new Error(`Paylaşım kaydedilemedi: ${error.message}`);
+  await audit("admin", "post.uploaded", null, { post_id: o.id, type: isVideo ? "video" : "image" });
+  return o.id;
+}
+
+export async function savePostText(id: string, caption: string, note: string): Promise<void> {
+  const { data: pubs } = await db().from("post_publications").select("id").eq("post_id", id).neq("status", "error").limit(1);
+  if (pubs?.length) throw new Error("Paylaşılmış gönderinin metni değiştirilemez.");
+  const { error } = await db()
+    .from("posts")
+    .update({ caption, note: note.slice(0, 500), updated_at: new Date().toISOString() })
+    .eq("id", id);
+  if (error) throw new Error(error.message);
+}
+
+export async function suggestCaptionForPost(id: string): Promise<void> {
+  const post = await getPost(id);
+  const caption = await suggestPostCaption({
+    settings: await getSettings(),
+    imageUrl: post.media_type === "image" ? post.media_url : post.thumbnail_url,
+    isVideo: post.media_type === "video",
+    note: post.note,
+  });
+  await db().from("posts").update({ caption, updated_at: new Date().toISOString() }).eq("id", id);
+  await audit("admin", "post.caption_suggested", null, { post_id: id });
+}
+
+function assertPostApproved(p: Post): void {
+  if (p.status !== "approved" || !p.approved_at) {
+    throw new Error("Bu paylaşım onaylanmadı. Onaysız içerik yayınlanamaz ve reklamı yapılamaz.");
+  }
+}
+
+async function upsertPostPublication(postId: string, platform: "instagram" | "facebook", patch: Record<string, unknown>) {
+  const { error } = await db()
+    .from("post_publications")
+    .upsert({ post_id: postId, platform, ...patch }, { onConflict: "post_id,platform" });
+  if (error) throw new Error(`Paylaşım kaydı yazılamadı: ${error.message}`);
+}
+
+/** Onaylar (taslaksa) ve seçili platformlarda paylaşır. */
+export async function approveAndPublishPost(id: string, platforms: ("instagram" | "facebook")[]): Promise<string[]> {
+  let post = await getPost(id);
+  if (!post.caption.trim()) throw new Error("Önce bir açıklama yazın.");
+  if (post.status === "draft") {
+    await db()
+      .from("posts")
+      .update({ status: "approved", approved_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+      .eq("id", id)
+      .eq("status", "draft");
+    await audit("admin", "post.approved", null, { post_id: id });
+    post = await getPost(id);
+  }
+  assertPostApproved(post); // ← onaysız yayın YOK
+  const { data: existing } = await db().from("post_publications").select("*").eq("post_id", id);
+  const results: string[] = [];
+
+  for (const platform of platforms) {
+    const prev = (existing ?? []).find((p: PostPublication) => p.platform === platform) as PostPublication | undefined;
+    if (prev && prev.status !== "error") {
+      results.push(`${platform}: zaten ${prev.status === "published" ? "paylaşıldı" : "işleniyor"}`);
+      continue;
+    }
+    try {
+      if (platform === "instagram") {
+        const containerId =
+          post.media_type === "video"
+            ? await meta.igCreateReelContainer({ videoUrl: post.media_url, caption: post.caption, aiLabel: false })
+            : await meta.igCreateImageContainer({ imageUrl: post.media_url, caption: post.caption, aiLabel: false });
+        await upsertPostPublication(id, "instagram", { status: "processing", container_id: containerId, error: null });
+        const st = await meta.igWaitContainer(containerId, post.media_type === "video" ? 150_000 : 60_000);
+        if (st === "FINISHED") {
+          const { mediaId, permalink } = await meta.igPublishContainer(containerId);
+          await upsertPostPublication(id, "instagram", {
+            status: "published",
+            external_id: mediaId,
+            permalink,
+            published_at: new Date().toISOString(),
+          });
+          await audit("admin", "post.instagram.published", null, { post_id: id, mediaId });
+          results.push("instagram: paylaşıldı");
+        } else if (st === null) {
+          results.push("instagram: video hâlâ işleniyor — birkaç dakika içinde otomatik tamamlanacak");
+        } else {
+          throw new Error(`Instagram dosyayı işleyemedi (${st})`);
+        }
+      } else {
+        if (post.media_type === "video") {
+          const videoId = await meta.fbPublishReel({ videoUrl: post.media_url, description: post.caption });
+          await upsertPostPublication(id, "facebook", { status: "published", external_id: videoId, published_at: new Date().toISOString(), error: null });
+        } else {
+          const { postId } = await meta.fbPublishPhoto({ imageUrl: post.media_url, message: post.caption });
+          await upsertPostPublication(id, "facebook", {
+            status: "published",
+            external_id: postId,
+            permalink: `https://www.facebook.com/${postId}`,
+            published_at: new Date().toISOString(),
+            error: null,
+          });
+        }
+        await audit("admin", "post.facebook.published", null, { post_id: id });
+        results.push("facebook: paylaşıldı");
+      }
+    } catch (e) {
+      const msg = errorMessage(e);
+      await upsertPostPublication(id, platform, { status: "error", error: msg });
+      await audit("admin", `post.${platform}.error`, null, { post_id: id, error: msg });
+      results.push(`${platform}: HATA — ${msg}`);
+    }
+  }
+  return results;
+}
+
+/** İşlenmekte olan Instagram konteynerlerini (paylaşımlar için) tamamlar. */
+export async function resumePostPublications(actor: Actor): Promise<void> {
+  const { data } = await db().from("post_publications").select("*").eq("status", "processing");
+  for (const p of (data ?? []) as PostPublication[]) {
+    try {
+      assertPostApproved(await getPost(p.post_id));
+      if (p.platform !== "instagram" || !p.container_id) continue;
+      const st = await meta.igContainerStatus(p.container_id);
+      if (st === "FINISHED") {
+        const { mediaId, permalink } = await meta.igPublishContainer(p.container_id);
+        await db()
+          .from("post_publications")
+          .update({ status: "published", external_id: mediaId, permalink, published_at: new Date().toISOString() })
+          .eq("id", p.id);
+        await audit(actor, "post.instagram.published", null, { post_id: p.post_id, mediaId });
+      } else if (st === "ERROR" || st === "EXPIRED") {
+        await db().from("post_publications").update({ status: "error", error: `Instagram: ${st}` }).eq("id", p.id);
+      }
+    } catch (e) {
+      console.error("Paylaşım kontrol hatası:", errorMessage(e));
+    }
+  }
+  const { data: fb } = await db()
+    .from("post_publications")
+    .select("*")
+    .eq("platform", "facebook")
+    .eq("status", "published")
+    .is("permalink", null);
+  for (const p of (fb ?? []) as PostPublication[]) {
+    if (!p.external_id) continue;
+    try {
+      const st = await meta.fbVideoStatus(p.external_id);
+      if (st.error) await db().from("post_publications").update({ status: "error", error: st.error }).eq("id", p.id);
+      else if (st.permalink) await db().from("post_publications").update({ permalink: st.permalink }).eq("id", p.id);
+    } catch (e) {
+      console.error("Facebook durum hatası:", errorMessage(e));
+    }
+  }
+}
+
+export async function deletePost(id: string): Promise<void> {
+  const post = await getPost(id);
+  const { data: pubs } = await db().from("post_publications").select("id").eq("post_id", id).eq("status", "published").limit(1);
+  if (pubs?.length) throw new Error("Paylaşılmış bir gönderi buradan silinemez (Instagram/Facebook'tan silmeniz gerekir).");
+  const { data: ads } = await db().from("ad_campaigns").select("id").eq("post_id", id).limit(1);
+  if (ads?.length) throw new Error("Bu gönderiye bağlı reklam var; silinemez.");
+  const { error } = await db().from("posts").delete().eq("id", id);
+  if (error) throw new Error(error.message);
+  const paths = [post.storage_path];
+  if (post.thumbnail_url) paths.push(`posts/${id}/thumb.jpg`);
+  await removePaths(paths);
+  await audit("admin", "post.deleted", null, { post_id: id });
+}
+
+// ===========================================================================
+// 6) REKLAM — önce DURAKLATILMIŞ oluşturulur, ayrı onayla başlatılır
+//    Kaynak: üretilen video (generation) veya yüklediğiniz paylaşım (post)
+// ===========================================================================
+
+export type AdSource = { kind: "generation"; id: string } | { kind: "post"; id: string };
 
 export type AdInput = {
   targetingOptionId: string | null;
@@ -490,9 +736,48 @@ export type AdInput = {
   duration_days: number;
 };
 
-export async function createAdDraft(genId: string, input: AdInput): Promise<string> {
-  const g = await getGeneration(genId);
-  assertApproved(g); // ← onaysız reklam YOK
+type ResolvedSource = {
+  genId: string | null;
+  media: { kind: "video"; url: string; thumbnailUrl: string } | { kind: "image"; url: string };
+  primaryText: string;
+  headline: string;
+};
+
+/** Reklamın kaynağını yükler ve ONAYLI olduğunu doğrular. */
+async function resolveSource(src: AdSource): Promise<ResolvedSource> {
+  const s = await getSettings();
+  if (src.kind === "generation") {
+    const g = await getGeneration(src.id);
+    assertApproved(g);
+    const img = g.image_id
+      ? ((await db().from("images").select("vertical_url").eq("id", g.image_id).single()).data as { vertical_url: string } | null)
+      : null;
+    return {
+      genId: g.id,
+      media: { kind: "video", url: g.video_url!, thumbnailUrl: img?.vertical_url ?? g.video_url! },
+      primaryText: g.ad_primary_text || g.caption,
+      headline: g.ad_headline || s.brand_name,
+    };
+  }
+  const p = await getPost(src.id);
+  assertPostApproved(p);
+  const firstPart = p.caption.split(/\n\s*\n/)[0]?.trim() || p.caption;
+  return {
+    genId: null,
+    media:
+      p.media_type === "video"
+        ? { kind: "video", url: p.media_url, thumbnailUrl: p.thumbnail_url ?? p.media_url }
+        : { kind: "image", url: p.media_url },
+    primaryText: firstPart.slice(0, 500),
+    headline: s.brand_name.slice(0, 40),
+  };
+}
+
+const sourceOf = (ad: AdCampaign): AdSource =>
+  ad.post_id ? { kind: "post", id: ad.post_id } : { kind: "generation", id: ad.generation_id! };
+
+export async function createAdDraft(src: AdSource, input: AdInput): Promise<string> {
+  const resolved = await resolveSource(src); // ← onaysız reklam YOK
   const s = await getSettings();
   const c = clampTargeting(input, s);
   if (c.daily_budget_try !== input.daily_budget_try || c.duration_days !== input.duration_days) {
@@ -505,7 +790,8 @@ export async function createAdDraft(genId: string, input: AdInput): Promise<stri
     await db()
       .from("ad_campaigns")
       .insert({
-        generation_id: genId,
+        generation_id: src.kind === "generation" ? src.id : null,
+        post_id: src.kind === "post" ? src.id : null,
         targeting_option_id: input.targetingOptionId,
         status: "creating",
         objective: input.objective,
@@ -515,6 +801,7 @@ export async function createAdDraft(genId: string, input: AdInput): Promise<stri
         gender: c.gender,
         daily_budget_try: c.daily_budget_try,
         duration_days: c.duration_days,
+        instagram_share: s.instagram_budget_share,
       })
       .select("id")
       .single(),
@@ -524,38 +811,41 @@ export async function createAdDraft(genId: string, input: AdInput): Promise<stri
   if (input.targetingOptionId) {
     await db().from("targeting_options").update({ selected: true }).eq("id", input.targetingOptionId);
   }
-  await audit("admin", "ad.draft_created", genId, { ad_id: row.id, ...c });
+  await audit("admin", "ad.draft_created", resolved.genId, { ad_id: row.id, source: src, ...c, instagram_share: s.instagram_budget_share });
   await buildPausedAd(row.id);
   return row.id;
 }
 
-/** Meta tarafında videoyu yükler ve kampanyayı PAUSED olarak kurar. Tekrar çağrılabilir. */
+/** Meta tarafında (gerekirse videoyu yükleyip) kampanyayı PAUSED olarak kurar. Tekrar çağrılabilir. */
 export async function buildPausedAd(adRowId: string): Promise<void> {
   const ad = must(await db().from("ad_campaigns").select("*").eq("id", adRowId).single(), "Reklam bulunamadı") as AdCampaign;
   if (!["creating", "error"].includes(ad.status)) return;
-  const g = await getGeneration(ad.generation_id);
-  assertApproved(g);
+  const src = await resolveSource(sourceOf(ad));
   const s = await getSettings();
   assertBudget(ad, s);
-  const image = g.image_id
-    ? ((await db().from("images").select("vertical_url").eq("id", g.image_id).single()).data as { vertical_url: string } | null)
-    : null;
 
   try {
     const currency = ad.currency ?? (await meta.adAccountCurrency());
-    let videoId = ad.meta_video_id;
-    if (!videoId) {
-      videoId = await meta.uploadAdVideo(g.video_url!, `Yatsan ${g.id.slice(0, 8)}`);
-      await db().from("ad_campaigns").update({ meta_video_id: videoId, currency }).eq("id", ad.id);
+    let media: meta.AdMedia;
+    if (src.media.kind === "video") {
+      let videoId = ad.meta_video_id;
+      if (!videoId) {
+        videoId = await meta.uploadAdVideo(src.media.url, `Yatsan ${ad.id.slice(0, 8)}`);
+        await db().from("ad_campaigns").update({ meta_video_id: videoId, currency }).eq("id", ad.id);
+      }
+      const ready = await meta.waitAdVideoReady(videoId, 120_000);
+      if (!ready) throw new Error("Meta reklam videosunu hâlâ işliyor. Birkaç dakika sonra 'Tekrar dene'ye basın.");
+      media = { kind: "video", videoId, thumbnailUrl: src.media.thumbnailUrl };
+    } else {
+      media = { kind: "image", imageUrl: src.media.url };
     }
-    const ready = await meta.waitAdVideoReady(videoId, 120_000);
-    if (!ready) throw new Error("Meta reklam videosunu hâlâ işliyor. Birkaç dakika sonra 'Tekrar dene'ye basın.");
 
     const endTime = new Date(Date.now() + ad.duration_days * 86400000);
     const ids = await meta.createPausedAd({
-      name: `Yatsan ${new Date().toLocaleDateString("tr-TR")} ${g.id.slice(0, 6)}`,
+      name: `Yatsan ${new Date().toLocaleDateString("tr-TR")} ${ad.id.slice(0, 6)}`,
       objective: ad.objective,
       dailyBudgetMinor: meta.toMinorUnits(ad.daily_budget_try, currency),
+      instagramShare: ad.instagram_share,
       endTime,
       lat: s.store_lat,
       lng: s.store_lng,
@@ -563,10 +853,9 @@ export async function buildPausedAd(adRowId: string): Promise<void> {
       ageMin: ad.age_min,
       ageMax: ad.age_max,
       gender: ad.gender,
-      videoId,
-      thumbnailUrl: image?.vertical_url ?? g.video_url!,
-      primaryText: g.ad_primary_text || g.caption,
-      headline: g.ad_headline,
+      media,
+      primaryText: src.primaryText,
+      headline: src.headline,
       link: s.website_url || undefined,
       idempotencyBase: ad.id,
     });
@@ -576,18 +865,20 @@ export async function buildPausedAd(adRowId: string): Promise<void> {
         status: "paused_ready",
         currency,
         meta_campaign_id: ids.campaignId,
-        meta_adset_id: ids.adsetId,
         meta_creative_id: ids.creativeId,
-        meta_ad_id: ids.adId,
+        meta_adset_id: ids.instagram?.adsetId ?? null,
+        meta_ad_id: ids.instagram?.adId ?? null,
+        meta_adset_id_fb: ids.facebook?.adsetId ?? null,
+        meta_ad_id_fb: ids.facebook?.adId ?? null,
         end_time: endTime.toISOString(),
         error: null,
       })
       .eq("id", ad.id);
-    await audit("admin", "ad.paused_created", g.id, { ad_id: ad.id, ...ids });
+    await audit("admin", "ad.paused_created", src.genId, { ad_id: ad.id, ...ids });
   } catch (e) {
     const msg = errorMessage(e);
     await db().from("ad_campaigns").update({ status: "error", error: msg }).eq("id", ad.id);
-    await audit("admin", "ad.error", g.id, { ad_id: ad.id, error: msg });
+    await audit("admin", "ad.error", src.genId, { ad_id: ad.id, error: msg });
     throw e;
   }
 }
@@ -596,24 +887,36 @@ export async function buildPausedAd(adRowId: string): Promise<void> {
 export async function activateAd(adRowId: string, confirmedTotalTry: number): Promise<void> {
   const ad = must(await db().from("ad_campaigns").select("*").eq("id", adRowId).single(), "Reklam bulunamadı") as AdCampaign;
   if (!["paused_ready", "paused"].includes(ad.status)) throw new Error("Bu reklam başlatılamaz (durum: " + ad.status + ").");
-  if (!ad.meta_campaign_id || !ad.meta_adset_id || !ad.meta_ad_id) throw new Error("Reklam Meta'da tam kurulmamış.");
-  const g = await getGeneration(ad.generation_id);
-  assertApproved(g);
+  const pairs = [
+    [ad.meta_adset_id, ad.meta_ad_id],
+    [ad.meta_adset_id_fb, ad.meta_ad_id_fb],
+  ].filter(([a, b]) => a && b) as [string, string][];
+  if (!ad.meta_campaign_id || !pairs.length) throw new Error("Reklam Meta'da tam kurulmamış.");
+  const src = await resolveSource(sourceOf(ad)); // onay kontrolü
   const s = await getSettings();
   assertBudget(ad, s);
   const total = ad.daily_budget_try * ad.duration_days;
   if (confirmedTotalTry !== total) throw new Error("Onaylanan toplam bütçe, reklamın bütçesiyle eşleşmiyor.");
   if (ad.end_time && new Date(ad.end_time).getTime() < Date.now()) throw new Error("Reklamın bitiş tarihi geçmiş.");
 
-  await meta.setObjectStatus(ad.meta_ad_id, "ACTIVE");
-  await meta.setObjectStatus(ad.meta_adset_id, "ACTIVE");
+  for (const [adsetId, adId] of pairs) {
+    await meta.setObjectStatus(adId, "ACTIVE");
+    await meta.setObjectStatus(adsetId, "ACTIVE");
+  }
   await meta.setObjectStatus(ad.meta_campaign_id, "ACTIVE");
   await db().from("ad_campaigns").update({ status: "active", activated_at: new Date().toISOString() }).eq("id", ad.id);
-  await audit("admin", "ad.activated", g.id, { ad_id: ad.id, daily: ad.daily_budget_try, days: ad.duration_days, total });
+  await audit("admin", "ad.activated", src.genId, { ad_id: ad.id, daily: ad.daily_budget_try, days: ad.duration_days, total });
+  let link: string | undefined;
+  try {
+    link = `${appUrl()}${adSourcePath(ad)}`;
+  } catch {
+    link = undefined;
+  }
   await notify(
     "💸 Reklam başlatıldı",
-    `Günlük ${ad.daily_budget_try} TL × ${ad.duration_days} gün (en fazla ${total} TL), ${ad.radius_km} km yarıçap.`,
-    contentLink(g.id),
+    `Günlük ${ad.daily_budget_try} TL × ${ad.duration_days} gün (en fazla ${total} TL), ${ad.radius_km} km yarıçap. ` +
+      `Instagram %${ad.instagram_share} / Facebook %${100 - ad.instagram_share}.`,
+    link,
   );
 }
 

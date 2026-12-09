@@ -3,7 +3,7 @@ import { pauseAd, refreshInsights } from "@/app/actions";
 import { Card } from "@/components/Card";
 import { Flash } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
-import type { AdCampaign } from "@/lib/data";
+import { adSourcePath, type AdCampaign } from "@/lib/data";
 import { db } from "@/lib/supabase";
 
 export const maxDuration = 60;
@@ -52,15 +52,17 @@ export default async function Campaigns({ searchParams }: PageProps<"/campaigns"
                   </td>
                   <td className="py-2 pr-3">
                     {a.daily_budget_try} TL × {a.duration_days} g
+                    <div className="text-xs text-gray-500">IG %{a.instagram_share} · FB %{100 - a.instagram_share}</div>
                   </td>
                   <td className="py-2 pr-3">{a.last_spend != null ? `${a.last_spend} ${a.currency ?? ""}` : "—"}</td>
                   <td className="space-x-1 py-2 whitespace-nowrap">
-                    <Link href={`/content/${a.generation_id}`} className="text-indigo-600 underline">
+                    <Link href={adSourcePath(a)} className="text-indigo-600 underline">
                       içerik
                     </Link>
                     {a.meta_campaign_id && (
                       <form action={refreshInsights} className="inline">
                         <input type="hidden" name="adId" value={a.id} />
+                        <input type="hidden" name="from" value="/campaigns" />
                         <SubmitButton variant="secondary" className="ml-2 px-2 py-0.5 text-xs" pendingText="…">
                           Harcama
                         </SubmitButton>
@@ -69,6 +71,7 @@ export default async function Campaigns({ searchParams }: PageProps<"/campaigns"
                     {a.status === "active" && (
                       <form action={pauseAd} className="inline">
                         <input type="hidden" name="adId" value={a.id} />
+                        <input type="hidden" name="from" value="/campaigns" />
                         <SubmitButton variant="danger" className="ml-2 px-2 py-0.5 text-xs" pendingText="…">
                           Durdur
                         </SubmitButton>

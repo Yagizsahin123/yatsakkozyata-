@@ -1,19 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import {
-  activateAd,
-  approve,
-  createAd,
-  pauseAd,
-  publish,
-  refreshInsights,
-  refreshStatus,
-  regenerate,
-  reject,
-  resuggestTargeting,
-  retryAd,
-  saveTexts,
-} from "@/app/actions";
+import { approve, publish, refreshStatus, regenerate, reject, resuggestTargeting, saveTexts } from "@/app/actions";
+import { AdBox, TargetingForm } from "@/components/AdPanels";
 import { Card } from "@/components/Card";
 import { Flash } from "@/components/Flash";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -35,16 +23,6 @@ export const maxDuration = 300;
 const fmt = (d: string) => new Date(d).toLocaleString("tr-TR", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/Istanbul" });
 const input = "mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm";
 const UUID = /^[0-9a-f-]{36}$/i;
-
-const AD_STATUS: Record<AdCampaign["status"], string> = {
-  creating: "Hazırlanıyor",
-  paused_ready: "Hazır — DURAKLATILMIŞ (harcama yok)",
-  active: "YAYINDA (harcama yapıyor)",
-  paused: "Durduruldu",
-  error: "Hata",
-};
-const GENDER: Record<string, string> = { all: "Tümü", female: "Kadın", male: "Erkek" };
-const OBJECTIVE: Record<string, string> = { awareness: "Erişim / bilinirlik", traffic: "Web/harita trafiği" };
 
 export default async function ContentPage({ params, searchParams }: PageProps<"/content/[id]">) {
   const { id } = await params;
@@ -271,9 +249,9 @@ export default async function ContentPage({ params, searchParams }: PageProps<"/
                 </p>
                 <div className="grid gap-4 xl:grid-cols-3">
                   {options.map((o) => (
-                    <TargetingForm key={o.id} g={g} o={o} hasWebsite={!!s.website_url} />
+                    <TargetingForm key={o.id} source="generation" id={g.id} o={o} hasWebsite={!!s.website_url} instagramShare={s.instagram_budget_share} />
                   ))}
-                  <TargetingForm g={g} hasWebsite={!!s.website_url} />
+                  <TargetingForm source="generation" id={g.id} hasWebsite={!!s.website_url} instagramShare={s.instagram_budget_share} />
                 </div>
               </Card>
 
@@ -281,7 +259,7 @@ export default async function ContentPage({ params, searchParams }: PageProps<"/
                 <Card title="3) Reklamlar">
                   <div className="space-y-4">
                     {adRows.map((ad) => (
-                      <AdBox key={ad.id} ad={ad} genId={g.id} />
+                      <AdBox key={ad.id} ad={ad} from={`/content/${g.id}`} />
                     ))}
                   </div>
                 </Card>
@@ -314,111 +292,5 @@ function RegenerateForm({ id, enabled, max }: { id: string; enabled: boolean; ma
       </label>
       <SubmitButton variant="secondary" pendingText="Başlatılıyor…">↻ Notla yeniden üret</SubmitButton>
     </form>
-  );
-}
-
-function TargetingForm({ g, o, hasWebsite }: { g: Generation; o?: TargetingOption; hasWebsite: boolean }) {
-  return (
-    <form action={createAd} className={`space-y-2 rounded-lg border p-3 text-sm ${o?.selected ? "border-emerald-400" : "border-gray-200"}`}>
-      <input type="hidden" name="id" value={g.id} />
-      <input type="hidden" name="optionId" value={o?.id ?? ""} />
-      <div className="font-medium">{o?.label ?? "Kendi ayarım"}</div>
-      {o?.rationale && <p className="text-xs text-gray-500">{o.rationale}</p>}
-      <div className="grid grid-cols-2 gap-2">
-        <Field label="Yarıçap (km)">
-          <input name="radius_km" type="number" step="0.5" min={1} max={80} defaultValue={o?.radius_km ?? 5} className={input} />
-        </Field>
-        <Field label="Cinsiyet">
-          <select name="gender" defaultValue={o?.gender ?? "all"} className={input}>
-            {Object.entries(GENDER).map(([k, v]) => (
-              <option key={k} value={k}>
-                {v}
-              </option>
-            ))}
-          </select>
-        </Field>
-        <Field label="Yaş (min)">
-          <input name="age_min" type="number" min={18} max={65} defaultValue={o?.age_min ?? 25} className={input} />
-        </Field>
-        <Field label="Yaş (maks)">
-          <input name="age_max" type="number" min={18} max={65} defaultValue={o?.age_max ?? 65} className={input} />
-        </Field>
-        <Field label="Günlük bütçe (TL)">
-          <input name="daily_budget_try" type="number" min={1} defaultValue={o?.daily_budget_try ?? 100} className={input} />
-        </Field>
-        <Field label="Süre (gün)">
-          <input name="duration_days" type="number" min={1} defaultValue={o?.duration_days ?? 7} className={input} />
-        </Field>
-      </div>
-      <Field label="Amaç">
-        <select name="objective" defaultValue={o?.objective ?? "awareness"} className={input}>
-          <option value="awareness">{OBJECTIVE.awareness}</option>
-          {hasWebsite && <option value="traffic">{OBJECTIVE.traffic}</option>}
-        </select>
-      </Field>
-      <SubmitButton variant="secondary" className="w-full" pendingText="Meta'da hazırlanıyor (1-3 dk)…">
-        Reklamı hazırla (duraklatılmış)
-      </SubmitButton>
-    </form>
-  );
-}
-
-function AdBox({ ad, genId }: { ad: AdCampaign; genId: string }) {
-  const total = ad.daily_budget_try * ad.duration_days;
-  const from = `/content/${genId}`;
-  return (
-    <div className={`rounded-lg border p-3 text-sm ${ad.status === "active" ? "border-red-300 bg-red-50/40" : "border-gray-200"}`}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <b>{AD_STATUS[ad.status]}</b>
-        <span className="text-xs text-gray-500">{fmt(ad.created_at)}</span>
-      </div>
-      <p className="mt-1 text-gray-700">
-        {OBJECTIVE[ad.objective]} · {ad.radius_km} km · {ad.age_min}-{ad.age_max} yaş · {GENDER[ad.gender]} · günlük{" "}
-        {ad.daily_budget_try} TL × {ad.duration_days} gün = <b>en fazla {total} TL</b>
-      </p>
-      {ad.last_spend != null && <p className="text-xs text-gray-600">Şu ana kadar harcanan: {ad.last_spend} {ad.currency ?? ""}</p>}
-      {ad.error && <p className="mt-1 text-red-700">{ad.error}</p>}
-
-      <div className="mt-3 flex flex-wrap gap-2">
-        {(ad.status === "paused_ready" || ad.status === "paused") && (
-          <form action={activateAd} className="w-full space-y-2 rounded-lg bg-amber-50 p-3">
-            <input type="hidden" name="id" value={genId} />
-            <input type="hidden" name="adId" value={ad.id} />
-            <input type="hidden" name="total" value={total} />
-            <label className="flex items-start gap-2">
-              <input type="checkbox" name="confirm" required className="mt-1" />
-              <span>
-                Günlük <b>{ad.daily_budget_try} TL</b>, <b>{ad.duration_days} gün</b> boyunca, toplam <b>en fazla {total} TL</b> reklam
-                harcamasını onaylıyorum.
-              </span>
-            </label>
-            <SubmitButton variant="danger" pendingText="Başlatılıyor…" confirm={`Reklam başlatılacak ve en fazla ${total} TL harcanabilecek. Onaylıyor musunuz?`}>
-              Reklamı başlat
-            </SubmitButton>
-          </form>
-        )}
-        {ad.status === "active" && (
-          <form action={pauseAd}>
-            <input type="hidden" name="adId" value={ad.id} />
-            <input type="hidden" name="from" value={from} />
-            <SubmitButton variant="secondary" pendingText="…">⏸ Durdur</SubmitButton>
-          </form>
-        )}
-        {ad.status === "error" && (
-          <form action={retryAd}>
-            <input type="hidden" name="id" value={genId} />
-            <input type="hidden" name="adId" value={ad.id} />
-            <SubmitButton variant="secondary" pendingText="Tekrar deneniyor…">Tekrar dene</SubmitButton>
-          </form>
-        )}
-        {ad.meta_campaign_id && (
-          <form action={refreshInsights}>
-            <input type="hidden" name="adId" value={ad.id} />
-            <input type="hidden" name="from" value={from} />
-            <SubmitButton variant="secondary" pendingText="…">Harcamayı getir</SubmitButton>
-          </form>
-        )}
-      </div>
-    </div>
   );
 }

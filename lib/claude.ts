@@ -166,3 +166,38 @@ export async function suggestTargeting(opts: {
   ]);
   return out.options;
 }
+
+// ---------------------------------------------------------------------------
+// 3) Yüklediğiniz fotoğraf/video için açıklama önerisi
+// ---------------------------------------------------------------------------
+export const PostCaptionSchema = z.object({
+  caption: z.string().describe("Instagram/Facebook açıklaması, Türkçe. 2-5 kısa cümle, emoji ölçülü. Sonunda sabit çağrı cümlesi."),
+  hashtags: z.array(z.string()).describe("8-15 adet hashtag, # işaretiyle. Sabit hashtag'leri de içersin."),
+});
+
+export async function suggestPostCaption(opts: {
+  settings: Settings;
+  imageUrl: string | null; // fotoğrafın kendisi veya videonun kapak karesi
+  isVideo: boolean;
+  note: string;
+}): Promise<string> {
+  const system = [
+    "Sen Türkiye'deki yerel bir yatak/uyku ürünleri mağazası için sosyal medya içerik uzmanısın.",
+    "Mağaza sahibinin yüklediği fotoğraf/video için Türkçe paylaşım açıklaması yaz.",
+    "Görselde olmayan ürün, fiyat, indirim veya kampanya uydurma; sağlık iddiası yapma.",
+    "",
+    brandContext(opts.settings),
+  ].join("\n");
+  const text = [
+    opts.isVideo ? "Bu bir videonun kapak karesi; açıklama videonun tamamı için olacak." : "Bu fotoğraf için açıklama yaz.",
+    opts.note ? `Mağaza sahibinin notu (mutlaka dikkate al): ${opts.note}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+  const content: Anthropic.Beta.Messages.BetaContentBlockParam[] = [];
+  if (opts.imageUrl) content.push({ type: "image", source: { type: "url", url: opts.imageUrl } });
+  content.push({ type: "text", text: opts.imageUrl ? text : `${text}\n(Görsel yok; yalnızca nota göre yaz.)` });
+  const out = await runStructured(PostCaptionSchema, system, content);
+  const tags = out.hashtags.map((h) => (h.startsWith("#") ? h : `#${h}`)).join(" ");
+  return `${out.caption}\n\n${tags}`.trim();
+}

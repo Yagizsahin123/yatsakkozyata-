@@ -13,7 +13,7 @@ create extension if not exists "pgcrypto";
 create table if not exists settings (
   id                        int primary key default 1 check (id = 1),
   -- Üretim
-  auto_generation_enabled   boolean not null default true,
+  auto_generation_enabled   boolean not null default false,  -- video üretimi sonra açılacak
   generation_interval_days  int     not null default 3 check (generation_interval_days between 1 and 60),
   max_pending_approvals     int     not null default 2 check (max_pending_approvals between 1 and 10),
   max_regenerations         int     not null default 3 check (max_regenerations between 0 and 10),
@@ -39,6 +39,8 @@ create table if not exists settings (
   max_daily_budget_try      int     not null default 300  check (max_daily_budget_try > 0),
   max_campaign_total_try    int     not null default 3000 check (max_campaign_total_try > 0),
   max_campaign_days         int     not null default 14   check (max_campaign_days between 1 and 90),
+  -- Reklam bütçesinin yüzde kaçı Instagram'a gider (kalanı Facebook'a)
+  instagram_budget_share    int     not null default 75   check (instagram_budget_share between 0 and 100),
   updated_at                timestamptz not null default now()
 );
 insert into settings (id) values (1) on conflict (id) do nothing;
@@ -133,12 +135,37 @@ create table if not exists publications (
 );
 
 -- ---------------------------------------------------------------------------
+-- Kendi yüklediğiniz fotoğraf/videolar (doğrudan paylaşım için)
+-- status: draft (taslak) | approved (onaylandı, paylaşılıyor/paylaşıldı)
+-- ---------------------------------------------------------------------------
+create table if not exists posts (
+  id             uuid primary key default gen_random_uuid(),
+  media_type     text not null check (media_type in ('image', 'video')),
+  storage_path   text not null,
+  media_url      text not null,
+  thumbnail_url  text,                      -- videolar için kapak görseli (tarayıcıda çıkarılır)
+  original_name  text not null default '',
+  size_bytes     bigint not null default 0,
+  width          int,
+  height         int,
+  caption        text not null default '',
+  note           text not null default '',   -- Claude'a ipucu (isteğe bağlı)
+  status         text not null default 'draft' check (status in ('draft', 'approved')),
+  created_at     timestamptz not null default now(),
+  updated_at     timestamptz not null default now(),
+  approved_at    timestamptz
+);
+create index if not exists posts_created_idx on posts (created_at desc);
+
+-- ---------------------------------------------------------------------------
 -- Meta reklam kampanyaları
 -- status: creating | paused_ready | active | paused | error
 -- ---------------------------------------------------------------------------
 create table if not exists ad_campaigns (
   id                   uuid primary key default gen_random_uuid(),
-  generation_id        uuid not null references generations(id) on delete cascade,
+  -- Reklamın kaynağı: üretilen video (generation) VEYA yüklediğiniz paylaşım (post)
+  generation_id        uuid references generations(id) on delete cascade,
+  post_id              uuid references posts(id) on delete cascade,
   targeting_option_id  uuid references targeting_options(id) on delete set null,
   status               text not null default 'creating',
   objective            text not null,
@@ -146,21 +173,40 @@ create table if not exists ad_campaigns (
   age_min              int not null,
   age_max              int not null,
   gender               text not null,
-  daily_budget_try     int not null,
+  daily_budget_try     int not null,          -- toplam günlük bütçe (iki platform birlikte)
   duration_days        int not null,
+  instagram_share      int not null default 75,
   currency             text,
   meta_video_id        text,
   meta_campaign_id     text,
-  meta_adset_id        text,
+  meta_adset_id        text,   -- Instagram reklam seti
+  meta_ad_id           text,   -- Instagram reklamı
+  meta_adset_id_fb     text,   -- Facebook reklam seti
+  meta_ad_id_fb        text,   -- Facebook reklamı
   meta_creative_id     text,
-  meta_ad_id           text,
   end_time             timestamptz,
   last_spend           numeric,
   last_insights        jsonb,
   error                text,
   created_at           timestamptz not null default now(),
   activated_at         timestamptz,
-  paused_at            timestamptz
+  paused_at            timestamptz,
+  check ((generation_id is null) <> (post_id is null))
+);
+
+-- status: processing | published | error
+create table if not exists post_publications (
+  id             uuid primary key default gen_random_uuid(),
+  post_id        uuid not null references posts(id) on delete cascade,
+  platform       text not null check (platform in ('instagram', 'facebook')),
+  status         text not null default 'processing',
+  container_id   text,
+  external_id    text,
+  permalink      text,
+  error          text,
+  created_at     timestamptz not null default now(),
+  published_at   timestamptz,
+  unique (post_id, platform)
 );
 
 -- ---------------------------------------------------------------------------
@@ -194,12 +240,15 @@ alter table targeting_options enable row level security;
 alter table publications      enable row level security;
 alter table ad_campaigns      enable row level security;
 alter table webhook_events    enable row level security;
+alter table posts             enable row level security;
+alter table post_publications enable row level security;
 alter table audit_log         enable row level security;
 
 -- ---------------------------------------------------------------------------
 -- Depolama: "media" adında herkese açık bucket (Meta'nın videoya erişebilmesi için)
--- Yalnızca okuma herkese açıktır; yükleme/silme sadece sunucudan (service_role).
+-- Yalnızca okuma herkese açıktır. Yükleme, sunucunun verdiği tek kullanımlık imzalı
+-- bağlantıyla yapılır; silme yalnızca sunucudan (service_role).
 -- ---------------------------------------------------------------------------
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
-values ('media', 'media', true, 52428800, array['image/jpeg', 'image/png', 'image/webp', 'video/mp4'])
+values ('media', 'media', true, 52428800, array['image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/quicktime'])
 on conflict (id) do nothing;

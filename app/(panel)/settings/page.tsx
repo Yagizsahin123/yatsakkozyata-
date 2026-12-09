@@ -18,9 +18,9 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
 
   const rows: [string, boolean, string][] = [
     ["Supabase (veritabanı + depolama)", integ.supabase, "SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY"],
-    ["Claude (metin yazımı)", integ.anthropic, "ANTHROPIC_API_KEY"],
-    ["Higgsfield (video)", integ.higgsfield, "HF_API_KEY_ID, HF_API_KEY_SECRET"],
-    ["Higgsfield webhook", integ.higgsfieldWebhook, "HF_WEBHOOK_SECRET (yoksa durum günlük kontrolde / 'Durumu yenile' ile alınır)"],
+    ["Claude (açıklama önerisi, isteğe bağlı)", integ.anthropic, "ANTHROPIC_API_KEY"],
+    ["Higgsfield (video üretimi — sonra)", integ.higgsfield, "HF_API_KEY_ID, HF_API_KEY_SECRET"],
+    ["Higgsfield webhook (yalnızca Vercel'de)", integ.higgsfieldWebhook, "HF_WEBHOOK_SECRET — bilgisayarınızda gerekmez"],
     ["Telegram bildirimi", integ.telegram, "TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID"],
     ["Meta – Facebook Sayfası", integ.metaPublish, "META_ACCESS_TOKEN, META_PAGE_ID"],
     ["Meta – Instagram", integ.metaInstagram, "META_IG_USER_ID"],
@@ -49,10 +49,10 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
       </Card>
 
       <form action={saveSettings} className="space-y-5">
-        <Card title="Otomatik üretim">
+        <Card title="Video üretimi (Higgsfield — sonra açılacak)">
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <label className="flex items-center gap-2 text-sm sm:col-span-2 lg:col-span-4">
-              <input type="checkbox" name="auto_generation_enabled" defaultChecked={s.auto_generation_enabled} /> Otomatik üretim açık
+              <input type="checkbox" name="auto_generation_enabled" defaultChecked={s.auto_generation_enabled} /> Otomatik video üretimi açık (açınca menüde üretim sayfaları da görünür)
             </label>
             <Num name="generation_interval_days" label="Üretim aralığı (gün)" value={s.generation_interval_days} min={1} max={60} />
             <Num name="max_pending_approvals" label="En fazla bekleyen onay" value={s.max_pending_approvals} min={1} max={10} />
@@ -111,12 +111,16 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
         </Card>
 
         <Card title="Reklam güvenlik limitleri">
-          <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <Num name="max_daily_budget_try" label="En fazla günlük bütçe (TL)" value={s.max_daily_budget_try} min={1} />
             <Num name="max_campaign_total_try" label="Kampanya başı en fazla toplam (TL)" value={s.max_campaign_total_try} min={1} />
             <Num name="max_campaign_days" label="En uzun kampanya (gün)" value={s.max_campaign_days} min={1} max={90} />
+            <Num name="instagram_budget_share" label="Bütçenin Instagram payı (%) — kalanı Facebook" value={s.instagram_budget_share} min={0} max={100} />
           </div>
-          <p className="mt-2 text-xs text-gray-500">Bu limitler sunucu tarafında zorunludur; aşan reklam oluşturulamaz ve başlatılamaz.</p>
+          <p className="mt-2 text-xs text-gray-500">
+            Bu limitler sunucu tarafında zorunludur; aşan reklam oluşturulamaz ve başlatılamaz. Her reklamda Instagram ve Facebook için
+            ayrı reklam setleri kurulur ve günlük bütçe bu orana göre bölünür.
+          </p>
         </Card>
 
         <SubmitButton pendingText="Kaydediliyor…">Ayarları kaydet</SubmitButton>

@@ -26,6 +26,7 @@ export type Settings = {
   max_daily_budget_try: number;
   max_campaign_total_try: number;
   max_campaign_days: number;
+  instagram_budget_share: number;
   updated_at: string;
 };
 
@@ -112,7 +113,8 @@ export type Publication = {
 
 export type AdCampaign = {
   id: string;
-  generation_id: string;
+  generation_id: string | null;
+  post_id: string | null;
   targeting_option_id: string | null;
   status: "creating" | "paused_ready" | "active" | "paused" | "error";
   objective: "awareness" | "traffic";
@@ -122,12 +124,15 @@ export type AdCampaign = {
   gender: "all" | "female" | "male";
   daily_budget_try: number;
   duration_days: number;
+  instagram_share: number;
   currency: string | null;
   meta_video_id: string | null;
   meta_campaign_id: string | null;
   meta_adset_id: string | null;
   meta_creative_id: string | null;
   meta_ad_id: string | null;
+  meta_adset_id_fb: string | null;
+  meta_ad_id_fb: string | null;
   end_time: string | null;
   last_spend: number | null;
   last_insights: Record<string, unknown> | null;
@@ -136,6 +141,31 @@ export type AdCampaign = {
   activated_at: string | null;
   paused_at: string | null;
 };
+
+export type Post = {
+  id: string;
+  media_type: "image" | "video";
+  storage_path: string;
+  media_url: string;
+  thumbnail_url: string | null;
+  original_name: string;
+  size_bytes: number;
+  width: number | null;
+  height: number | null;
+  caption: string;
+  note: string;
+  status: "draft" | "approved";
+  created_at: string;
+  updated_at: string;
+  approved_at: string | null;
+};
+
+export type PostPublication = Omit<Publication, "generation_id"> & { post_id: string };
+
+/** Reklam bağlantılarının dönüş adresi (içerik veya paylaşım sayfası). */
+export function adSourcePath(ad: Pick<AdCampaign, "generation_id" | "post_id">): string {
+  return ad.post_id ? `/posts/${ad.post_id}` : `/content/${ad.generation_id}`;
+}
 
 export const STATUS_LABELS: Record<GenerationStatus, string> = {
   preparing: "Hazırlanıyor (metin yazılıyor)",
