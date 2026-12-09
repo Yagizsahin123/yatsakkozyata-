@@ -40,18 +40,15 @@ Panel yalnızca sizin bilgisayarınızda çalışır. Vercel gerekmez.
    - **Project Settings → API** bölümünden iki değeri alın:
      - `Project URL` → `SUPABASE_URL`
      - `service_role` anahtarı → `SUPABASE_SERVICE_ROLE_KEY` (gizli!)
-4. **Ayar dosyasını hazırlayın:**
-   - Klasördeki `.env.example` dosyasının bir kopyasını oluşturun ve adını `.env.local` yapın.
-   - Not Defteri (Mac'te TextEdit) ile açıp şunları doldurun:
-     - `ADMIN_PASSWORD`: panel şifreniz
-     - `SESSION_SECRET` ve `CRON_SECRET`: her birine en az 32 karakterlik, rastgele harf ve rakamlardan oluşan bir metin
-     - `SUPABASE_URL` ve `SUPABASE_SERVICE_ROLE_KEY`
-   - `APP_URL=http://localhost:3000` olarak kalsın. `HF_WEBHOOK_SECRET` boş kalsın.
-   - ⚠️ **Windows:** Dosyanın adı `.env.local.txt` olmamalı. Kaydederken "Kayıt türü: **Tüm dosyalar**" seçin.
+4. **Ayar dosyası:** Elle oluşturmanıza gerek yok. Başlatma dosyası ilk çalıştırmada `.env.local` dosyasını kendisi oluşturur, gizli değerleri üretir ve Not Defteri'nde açar. Siz şu üç satırı doldurup kaydedersiniz:
+   - `ADMIN_PASSWORD`: panel şifreniz
+   - `SUPABASE_URL`
+   - `SUPABASE_SERVICE_ROLE_KEY`
 5. **Başlatın:**
    - **Windows:** `baslat.bat` dosyasına çift tıklayın.
    - **Mac:** `baslat.command` dosyasına sağ tıklayın → **Aç**. İlk seferde güvenlik uyarısında da **Aç** deyin.
-   - İlk açılış birkaç dakika sürer. Sonra tarayıcıda http://localhost:3000 açılır. Şifrenizle girip **Görseller** sayfasından görsel yükleyin.
+   - İlk çalıştırmada Not Defteri açılır: üç satırı doldurup kaydedin (Ctrl+S), sonra başlatma dosyasını tekrar çalıştırın.
+   - İkinci çalıştırma ilk seferde birkaç dakika sürer. Sonra tarayıcıda http://localhost:3000 açılır; şifrenizle girin.
 
 > **Önemli:** Açılan siyah pencere açık kaldığı sürece panel çalışır.
 > - Otomatik üretim (3 günde bir) ve video durum kontrolleri yalnızca bu sırada yapılır: saatte bir üretim kontrolü, 5 dakikada bir durum kontrolü.
