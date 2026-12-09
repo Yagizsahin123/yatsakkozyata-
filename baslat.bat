@@ -3,6 +3,18 @@ chcp 65001 >nul
 cd /d "%~dp0"
 title Yatsan Panel
 
+rem ZIP icinden calistirilirsa Windows yalnizca bu dosyayi gecici klasore cikarir.
+if not exist "scripts\env-setup.mjs" (
+  echo.
+  echo  HATA: Bu dosya ZIP'in icinden calistiriliyor.
+  echo.
+  echo  1^) ZIP dosyasina sag tiklayin ^> "Tumunu ayikla..."
+  echo  2^) Ayiklanan yeni klasordeki baslat dosyasini calistirin.
+  echo.
+  pause
+  exit /b 1
+)
+
 where node >nul 2>nul
 if errorlevel 1 (
   echo Node.js kurulu degil. https://nodejs.org adresinden LTS surumunu kurup bu dosyayi tekrar calistirin.
