@@ -261,6 +261,17 @@ alter table post_publications enable row level security;
 alter table audit_log         enable row level security;
 
 -- ---------------------------------------------------------------------------
+-- Erişim izni: yalnızca sunucunun kullandığı service_role (gizli anahtar).
+-- Yeni Supabase projeleri tablolara izni otomatik vermediği için açıkça veriliyor.
+-- anon / authenticated rollerine (tarayıcı) hiçbir izin verilmez.
+-- ---------------------------------------------------------------------------
+grant usage on schema public to service_role;
+grant all privileges on all tables in schema public to service_role;
+grant all privileges on all sequences in schema public to service_role;
+alter default privileges in schema public grant all on tables to service_role;
+alter default privileges in schema public grant all on sequences to service_role;
+
+-- ---------------------------------------------------------------------------
 -- Depolama: "media" adında herkese açık bucket (Meta'nın videoya erişebilmesi için)
 -- Yalnızca okuma herkese açıktır. Yükleme, sunucunun verdiği tek kullanımlık imzalı
 -- bağlantıyla yapılır; silme yalnızca sunucudan (service_role).
