@@ -27,6 +27,8 @@ export type Settings = {
   max_campaign_total_try: number;
   max_campaign_days: number;
   instagram_budget_share: number;
+  instagram_username: string;
+  frequency_cap_default: number;
   updated_at: string;
 };
 
@@ -82,22 +84,6 @@ export type Generation = {
   rejected_at: string | null;
 };
 
-export type TargetingOption = {
-  id: string;
-  generation_id: string;
-  label: string;
-  objective: "awareness" | "traffic";
-  radius_km: number;
-  age_min: number;
-  age_max: number;
-  gender: "all" | "female" | "male";
-  daily_budget_try: number;
-  duration_days: number;
-  rationale: string;
-  selected: boolean;
-  created_at: string;
-};
-
 export type Publication = {
   id: string;
   generation_id: string;
@@ -111,35 +97,70 @@ export type Publication = {
   published_at: string | null;
 };
 
+export type AdGoal = "reach" | "profile" | "video_views" | "traffic";
+
+export type PlatformStructure = {
+  campaign_id: string;
+  creative_id: string;
+  adsets: { audience_id: string; adset_id: string; ad_id: string }[];
+};
+
 export type AdCampaign = {
   id: string;
   generation_id: string | null;
   post_id: string | null;
-  targeting_option_id: string | null;
   status: "creating" | "paused_ready" | "active" | "paused" | "error";
-  objective: "awareness" | "traffic";
-  radius_km: number;
-  age_min: number;
-  age_max: number;
-  gender: "all" | "female" | "male";
+  goal: AdGoal;
+  audience_ids: string[];
+  audience_names: string[];
   daily_budget_try: number;
   duration_days: number;
   instagram_share: number;
+  frequency_cap: number | null;
   currency: string | null;
   meta_video_id: string | null;
-  meta_campaign_id: string | null;
-  meta_adset_id: string | null;
-  meta_creative_id: string | null;
-  meta_ad_id: string | null;
-  meta_adset_id_fb: string | null;
-  meta_ad_id_fb: string | null;
+  structure: { instagram?: PlatformStructure; facebook?: PlatformStructure };
   end_time: string | null;
   last_spend: number | null;
-  last_insights: Record<string, unknown> | null;
+  last_insights: AdInsights | null;
+  insights_at: string | null;
+  recommendations: string | null;
   error: string | null;
   created_at: string;
   activated_at: string | null;
   paused_at: string | null;
+};
+
+export type InsightRow = {
+  platform: "instagram" | "facebook";
+  audience_id: string;
+  audience_name: string;
+  spend: number;
+  impressions: number;
+  reach: number;
+  frequency: number;
+  clicks: number;
+  results: number; // hedefe göre sonuç (erişim, profil ziyareti, ThruPlay, bağlantı tıklaması)
+  cost_per_result: number | null;
+};
+
+export type AdInsights = {
+  rows: InsightRow[];
+  age_gender: { age: string; gender: string; spend: number; reach: number; results: number }[];
+};
+
+export const GOAL_LABELS: Record<AdGoal, string> = {
+  reach: "Erişim (çevrede en çok kişiye göster)",
+  profile: "Profil / sayfa ziyareti",
+  video_views: "Video izlenme (sıcak kitle oluşturur)",
+  traffic: "Web sitesi trafiği",
+};
+
+export const RESULT_LABELS: Record<AdGoal, string> = {
+  reach: "erişilen kişi",
+  profile: "profil ziyareti",
+  video_views: "tam izlenme (ThruPlay)",
+  traffic: "bağlantı tıklaması",
 };
 
 export type Post = {

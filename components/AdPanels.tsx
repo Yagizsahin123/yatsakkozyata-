@@ -1,6 +1,8 @@
-import { activateAd, createAd, pauseAd, refreshInsights, retryAd } from "@/app/actions";
+import Link from "next/link";
+import { createAd } from "@/app/actions";
 import { SubmitButton } from "@/components/SubmitButton";
-import type { AdCampaign, TargetingOption } from "@/lib/data";
+import type { Audience } from "@/lib/audiences";
+import { GOAL_LABELS, type AdCampaign, type AdGoal, type Settings } from "@/lib/data";
 
 const input = "mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm";
 const fmt = (d: string) => new Date(d).toLocaleString("tr-TR", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/Istanbul" });
@@ -12,154 +14,113 @@ export const AD_STATUS: Record<AdCampaign["status"], string> = {
   paused: "Durduruldu",
   error: "Hata",
 };
-export const GENDER: Record<string, string> = { all: "Tümü", female: "Kadın", male: "Erkek" };
-export const OBJECTIVE: Record<string, string> = { awareness: "Erişim / bilinirlik", traffic: "Web/harita trafiği" };
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <label className="block text-sm">
-      <span className="text-gray-700">{label}</span>
-      {children}
-    </label>
-  );
+export function fmtSize(lo: number | null | undefined, hi: number | null | undefined): string {
+  if (!lo && !hi) return "—";
+  const f = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)} Mn` : n >= 1000 ? `${Math.round(n / 1000)} B` : String(n));
+  return lo && hi && lo !== hi ? `${f(lo)} – ${f(hi)}` : f((hi || lo)!);
 }
 
-/** Hedefleme + bütçe formu. Gönderildiğinde Meta'da DURAKLATILMIŞ reklam kurar. */
-export function TargetingForm({
+/** Kampanya kurucu: kitle(ler), hedef, bütçe. Meta'da DURAKLATILMIŞ kurar. */
+export function CampaignForm({
   source,
   id,
-  o,
-  hasWebsite,
-  instagramShare,
+  isVideo,
+  audiences,
+  settings: s,
 }: {
   source: "generation" | "post";
   id: string;
-  o?: TargetingOption;
-  hasWebsite: boolean;
-  instagramShare: number;
+  isVideo: boolean;
+  audiences: Audience[];
+  settings: Settings;
 }) {
+  const goals: AdGoal[] = ["reach", "profile", ...(isVideo ? (["video_views"] as AdGoal[]) : []), ...(s.website_url ? (["traffic"] as AdGoal[]) : [])];
+  if (!audiences.length) {
+    return (
+      <div className="rounded-lg border border-dashed border-gray-300 p-4 text-sm text-gray-600">
+        Henüz kayıtlı kitle yok. Önce{" "}
+        <Link href="/audiences" className="text-indigo-600 underline">
+          Kitleler
+        </Link>{" "}
+        sayfasından hazır stratejilerle birkaç kitle oluşturun (tek tık).
+      </div>
+    );
+  }
   return (
-    <form action={createAd} className={`space-y-2 rounded-lg border p-3 text-sm ${o?.selected ? "border-emerald-400" : "border-gray-200"}`}>
+    <form action={createAd} className="space-y-4 text-sm">
       <input type="hidden" name="id" value={id} />
       <input type="hidden" name="source" value={source} />
-      <input type="hidden" name="optionId" value={o?.id ?? ""} />
-      <div className="font-medium">{o?.label ?? "Hedefleme ve bütçe"}</div>
-      {o?.rationale && <p className="text-xs text-gray-500">{o.rationale}</p>}
-      <div className="grid grid-cols-2 gap-2">
-        <Field label="Yarıçap (km)">
-          <input name="radius_km" type="number" step="0.5" min={1} max={80} defaultValue={o?.radius_km ?? 5} className={input} />
-        </Field>
-        <Field label="Cinsiyet">
-          <select name="gender" defaultValue={o?.gender ?? "all"} className={input}>
-            {Object.entries(GENDER).map(([k, v]) => (
-              <option key={k} value={k}>
-                {v}
+
+      <fieldset>
+        <legend className="mb-2 font-medium">1) Kitleler (1–5 tane; her biri ayrı test edilir)</legend>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {audiences.map((a, i) => (
+            <label key={a.id} className="flex cursor-pointer items-start gap-2 rounded-lg border border-gray-200 p-2.5 hover:bg-gray-50 has-[:checked]:border-indigo-400 has-[:checked]:bg-indigo-50/40">
+              <input type="checkbox" name="audience" value={a.id} defaultChecked={i < 2} className="mt-1" />
+              <span>
+                <span className="font-medium">{a.name}</span>
+                <span className="block text-xs text-gray-500">~{fmtSize(a.est_lower, a.est_upper)} kişi</span>
+              </span>
+            </label>
+          ))}
+        </div>
+        <p className="mt-1 text-xs text-gray-500">
+          Meta, her platformdaki bütçeyi bu kitleler arasında <b>en iyi sonuç verene otomatik kaydırır</b>. 2–3 kitle seçmek en iyi kitleyi
+          bulmanın en hızlı yoludur.
+        </p>
+      </fieldset>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="block">
+          <span className="font-medium">2) Hedef</span>
+          <select name="goal" defaultValue="reach" className={input}>
+            {goals.map((g) => (
+              <option key={g} value={g}>
+                {GOAL_LABELS[g]}
               </option>
             ))}
           </select>
-        </Field>
-        <Field label="Yaş (min)">
-          <input name="age_min" type="number" min={18} max={65} defaultValue={o?.age_min ?? 25} className={input} />
-        </Field>
-        <Field label="Yaş (maks)">
-          <input name="age_max" type="number" min={18} max={65} defaultValue={o?.age_max ?? 65} className={input} />
-        </Field>
-        <Field label="Günlük bütçe (TL)">
-          <input name="daily_budget_try" type="number" min={1} defaultValue={o?.daily_budget_try ?? 100} className={input} />
-        </Field>
-        <Field label="Süre (gün)">
-          <input name="duration_days" type="number" min={1} defaultValue={o?.duration_days ?? 7} className={input} />
-        </Field>
+        </label>
+        <label className="block">
+          <span className="font-medium">Görülme sıklığı sınırı</span>
+          <input name="frequency_cap" type="number" min={1} max={20} defaultValue={s.frequency_cap_default} className={input} />
+          <span className="text-xs text-gray-500">Erişim/video hedefinde: kişi başına 7 günde en fazla kaç gösterim</span>
+        </label>
+        <label className="block">
+          <span className="font-medium">3) Günlük toplam bütçe (TL)</span>
+          <input name="daily_budget_try" type="number" min={1} max={s.max_daily_budget_try} defaultValue={Math.min(150, s.max_daily_budget_try)} className={input} />
+        </label>
+        <label className="block">
+          <span className="font-medium">Süre (gün)</span>
+          <input name="duration_days" type="number" min={1} max={s.max_campaign_days} defaultValue={7} className={input} />
+        </label>
       </div>
-      <Field label="Amaç">
-        <select name="objective" defaultValue={o?.objective ?? "awareness"} className={input}>
-          <option value="awareness">{OBJECTIVE.awareness}</option>
-          {hasWebsite && <option value="traffic">{OBJECTIVE.traffic}</option>}
-        </select>
-      </Field>
       <p className="text-xs text-gray-500">
-        Bütçe dağılımı: Instagram %{instagramShare} · Facebook %{100 - instagramShare} (Ayarlar&apos;dan değiştirilebilir)
+        Bütçe: Instagram %{s.instagram_budget_share} · Facebook %{100 - s.instagram_budget_share}. Limitler: günlük en fazla {s.max_daily_budget_try} TL,
+        toplam en fazla {s.max_campaign_total_try} TL.
       </p>
-      <SubmitButton variant="secondary" className="w-full" pendingText="Meta'da hazırlanıyor (1-3 dk)…">
-        Reklamı hazırla (duraklatılmış)
-      </SubmitButton>
+      <SubmitButton pendingText="Meta'da kuruluyor (1-3 dk)…">Kampanyayı hazırla (duraklatılmış — harcama yok)</SubmitButton>
     </form>
   );
 }
 
-export function AdBox({ ad, from }: { ad: AdCampaign; from: string }) {
+export function AdBox({ ad }: { ad: AdCampaign }) {
   const total = ad.daily_budget_try * ad.duration_days;
-  const ig = Math.round((ad.daily_budget_try * ad.instagram_share) / 100);
   return (
-    <div className={`rounded-lg border p-3 text-sm ${ad.status === "active" ? "border-red-300 bg-red-50/40" : "border-gray-200"}`}>
+    <Link
+      href={`/campaigns/${ad.id}`}
+      className={`block rounded-lg border p-3 text-sm hover:bg-gray-50 ${ad.status === "active" ? "border-red-300 bg-red-50/40" : "border-gray-200"}`}
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <b>{AD_STATUS[ad.status]}</b>
         <span className="text-xs text-gray-500">{fmt(ad.created_at)}</span>
       </div>
       <p className="mt-1 text-gray-700">
-        {OBJECTIVE[ad.objective]} · {ad.radius_km} km · {ad.age_min}-{ad.age_max} yaş · {GENDER[ad.gender]} · günlük{" "}
-        {ad.daily_budget_try} TL × {ad.duration_days} gün = <b>en fazla {total} TL</b>
+        {GOAL_LABELS[ad.goal]} · {ad.audience_names.join(", ")} · günlük {ad.daily_budget_try} TL × {ad.duration_days} gün = en fazla {total} TL
       </p>
-      <p className="text-xs text-gray-600">
-        Günlük dağılım: Instagram ≈{ig} TL (%{ad.instagram_share}) · Facebook ≈{ad.daily_budget_try - ig} TL (%{100 - ad.instagram_share})
-      </p>
-      {ad.last_spend != null && (
-        <p className="text-xs text-gray-600">
-          Şu ana kadar harcanan: {ad.last_spend} {ad.currency ?? ""}
-        </p>
-      )}
-      {ad.error && <p className="mt-1 text-red-700">{ad.error}</p>}
-
-      <div className="mt-3 flex flex-wrap gap-2">
-        {(ad.status === "paused_ready" || ad.status === "paused") && (
-          <form action={activateAd} className="w-full space-y-2 rounded-lg bg-amber-50 p-3">
-            <input type="hidden" name="adId" value={ad.id} />
-            <input type="hidden" name="from" value={from} />
-            <input type="hidden" name="total" value={total} />
-            <label className="flex items-start gap-2">
-              <input type="checkbox" name="confirm" required className="mt-1" />
-              <span>
-                Günlük <b>{ad.daily_budget_try} TL</b>, <b>{ad.duration_days} gün</b> boyunca, toplam <b>en fazla {total} TL</b> reklam
-                harcamasını onaylıyorum.
-              </span>
-            </label>
-            <SubmitButton
-              variant="danger"
-              pendingText="Başlatılıyor…"
-              confirm={`Reklam başlatılacak ve en fazla ${total} TL harcanabilecek. Onaylıyor musunuz?`}
-            >
-              Reklamı başlat
-            </SubmitButton>
-          </form>
-        )}
-        {ad.status === "active" && (
-          <form action={pauseAd}>
-            <input type="hidden" name="adId" value={ad.id} />
-            <input type="hidden" name="from" value={from} />
-            <SubmitButton variant="secondary" pendingText="…">
-              ⏸ Durdur
-            </SubmitButton>
-          </form>
-        )}
-        {ad.status === "error" && (
-          <form action={retryAd}>
-            <input type="hidden" name="adId" value={ad.id} />
-            <input type="hidden" name="from" value={from} />
-            <SubmitButton variant="secondary" pendingText="Tekrar deneniyor…">
-              Tekrar dene
-            </SubmitButton>
-          </form>
-        )}
-        {ad.meta_campaign_id && (
-          <form action={refreshInsights}>
-            <input type="hidden" name="adId" value={ad.id} />
-            <input type="hidden" name="from" value={from} />
-            <SubmitButton variant="secondary" pendingText="…">
-              Harcamayı getir
-            </SubmitButton>
-          </form>
-        )}
-      </div>
-    </div>
+      {ad.last_spend != null && <p className="text-xs text-gray-600">Harcanan: {ad.last_spend.toFixed(2)} {ad.currency ?? ""}</p>}
+      <span className="text-xs text-indigo-600 underline">Kampanyayı aç →</span>
+    </Link>
   );
 }

@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { deletePost, publishPost, refreshStatus, savePost, suggestPostCaption } from "@/app/actions";
-import { AdBox, TargetingForm } from "@/components/AdPanels";
+import { AdBox, CampaignForm } from "@/components/AdPanels";
+import type { Audience } from "@/lib/audiences";
 import { Card } from "@/components/Card";
 import { Flash } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
@@ -24,10 +25,12 @@ export default async function PostPage({ params, searchParams }: PageProps<"/pos
   const post = data as Post;
   const s = await getSettings();
   const integ = integrationStatus();
-  const [{ data: pubData }, { data: adData }] = await Promise.all([
+  const [{ data: pubData }, { data: adData }, { data: audData }] = await Promise.all([
     db().from("post_publications").select("*").eq("post_id", id),
     db().from("ad_campaigns").select("*").eq("post_id", id).order("created_at", { ascending: false }),
+    db().from("audiences").select("*").eq("active", true).order("created_at"),
   ]);
+  const audiences = (audData ?? []) as Audience[];
   const pubs = (pubData ?? []) as PostPublication[];
   const ads = (adData ?? []) as AdCampaign[];
   const done = (p: PostPublication["platform"]) => pubs.some((x) => x.platform === p && x.status !== "error");
@@ -167,20 +170,15 @@ export default async function PostPage({ params, searchParams }: PageProps<"/pos
           </Card>
 
           {post.approved_at && (
-            <Card title="Reklam">
-              <p className="mb-3 text-xs text-gray-500">
-                “Reklamı hazırla” Meta&apos;da <b>duraklatılmış</b> reklam kurar; para harcanmaz. Limitler: günlük en fazla{" "}
-                {s.max_daily_budget_try} TL, toplam en fazla {s.max_campaign_total_try} TL, en fazla {s.max_campaign_days} gün.
-              </p>
-              <div className="grid gap-4 xl:grid-cols-2">
-                <TargetingForm source="post" id={post.id} hasWebsite={!!s.website_url} instagramShare={s.instagram_budget_share} />
-                <div className="space-y-3">
+            <Card title="Reklam kampanyası">
+              {ads.length > 0 && (
+                <div className="mb-4 space-y-2">
                   {ads.map((ad) => (
-                    <AdBox key={ad.id} ad={ad} from={from} />
+                    <AdBox key={ad.id} ad={ad} />
                   ))}
-                  {!ads.length && <p className="text-sm text-gray-500">Bu paylaşım için henüz reklam yok.</p>}
                 </div>
-              </div>
+              )}
+              <CampaignForm source="post" id={post.id} isVideo={post.media_type === "video"} audiences={audiences} settings={s} />
             </Card>
           )}
         </div>

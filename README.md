@@ -5,7 +5,12 @@ Tek kullanıcılı panel. **Şu anki sürüm:**
 - Kendi fotoğraf ve videolarınızı yüklersiniz.
 - Açıklamayı yazarsınız veya isterseniz Claude yazar.
 - **Onayla ve paylaş** dediğinizde Instagram ve Facebook'ta paylaşılır.
-- İsterseniz aynı içerikten Meta reklamı hazırlarsınız. Bütçe her reklamda **%75 Instagram / %25 Facebook** olarak bölünür (Ayarlar'dan değiştirilebilir).
+- Onaylı içerikten **Instagram + Facebook reklam kampanyası** kurarsınız:
+  - **Kitle kütüphanesi:** Bölge (mağaza çevresi yarıçap veya semt/ilçe/mahalle/posta kodu), yaş, cinsiyet ve ilgi alanları ("anahtar kelimeler"). Ayrıca davranışlar, yaşam olayları (yeni taşınan, yeni evli…) ve sizi tanıyanlar (sayfa/Instagram etkileşimi) ile benzer kitleler. Meta'dan canlı arama ve kişi sayısı tahmini.
+  - **Hazır stratejiler (tek tık):** Yakın çevre · Ev ve uyku ilgisi · Yeni taşınan/yeni evli · Sıcak kitle · Benzer kitle %1.
+  - **Kampanya:** 1–5 kitle seçilir. Instagram (%75) ve Facebook (%25) için ayrı kampanyalar kurulur. Her kitle ayrı reklam seti olur; Meta bütçeyi o platformda en iyi sonuç veren kitleye otomatik kaydırır.
+  - **Hedefler:** Erişim (görülme sıklığı sınırıyla), profil/sayfa ziyareti, video izlenme, web sitesi.
+  - **Sonuçlar:** Kitle × platform bazında maliyet ve sıklık, yaş/cinsiyet kırılımı, en verimli kitle. İsteğe bağlı olarak Claude'un önerileri.
 
 **Sonra açılacak:** Higgsfield ile 3 günde bir otomatik video üretimi. Kodu hazır, Ayarlar'dan açılır.
 
@@ -87,13 +92,15 @@ Sonra **Ayarlar → “Güncel fiyatları Higgsfield'dan getir”** ile her mode
    - Bu kullanıcıya Sayfanızı, Instagram hesabınızı ve reklam hesabınızı **tam yetkiyle** atayın.
 3. Aynı ekrandan **Token oluştur** → uygulamanızı seçin.
    - Süresi: **hiç dolmasın**.
-   - İzinler: `pages_show_list`, `pages_read_engagement`, `pages_manage_posts`, `instagram_basic`, `instagram_content_publish`, `ads_management`, `business_management`
+   - İzinler: `pages_show_list`, `pages_read_engagement`, `pages_manage_posts`, `pages_manage_ads`, `instagram_basic`, `instagram_content_publish`, `ads_management`, `ads_read`, `business_management`
    - Oluşan token → `META_ACCESS_TOKEN`
 4. Kimlik numaraları:
    - Sayfa kimliği → `META_PAGE_ID`
    - Instagram hesap kimliği → `META_IG_USER_ID` (Business ayarları → Instagram hesapları)
    - Reklam hesabı numarası → `META_AD_ACCOUNT_ID`
 5. Reklam hesabında ödeme yöntemi tanımlı olmalı.
+   - "Sıcak kitle" ve "Benzer kitle" için reklam hesabında **Özel Kitle Koşulları**'nı bir kez kabul edin: https://www.facebook.com/ads/manage/customaudiences/tos.php
+   - **Ayarlar**'a Instagram kullanıcı adınızı yazın (profil ziyareti reklamları için).
 6. **Ayarlar** sayfasında mağazanızın enlem/boylamını (Google Haritalar'dan) girin.
 
 ### İleride: Vercel'e taşıma (isteğe bağlı)
@@ -120,10 +127,12 @@ Paylaşımlar → fotoğraf/video yükle (tarayıcıdan doğrudan Supabase'e, en
   ├─ Fotoğraf: JPEG'e çevrilir, Instagram'ın 4:5 – 1.91:1 oranına getirilir (kırpmadan, bulanık kenarla)
   └─ Video: kapak karesi otomatik çıkarılır
 Açıklama yaz (veya "Claude yazsın") → "Onayla ve paylaş" → Instagram (Reels/fotoğraf) + Facebook
-Onaylı içerikte → "Reklamı hazırla" → Meta'da DURAKLATILMIŞ kampanya:
-  ├─ Instagram reklam seti: günlük bütçenin %75'i
-  └─ Facebook reklam seti:  günlük bütçenin %25'i
+Kitleler → hazır strateji veya kendi kitleniz (bölge + yaş + ilgi alanı + sıcak/benzer kitle)
+Onaylı içerik → "Kampanyayı hazırla" (1–5 kitle, hedef, bütçe) → Meta'da DURAKLATILMIŞ:
+  ├─ Instagram kampanyası: günlük bütçenin %75'i → kitle başına 1 reklam seti (Meta en iyisine kaydırır)
+  └─ Facebook kampanyası:  günlük bütçenin %25'i → kitle başına 1 reklam seti
 → onay kutusu + "Reklamı başlat" → harcama başlar
+→ "Sonuçları getir" → kitle × platform maliyetleri, yaş/cinsiyet → bir sonraki kampanyada kazanan kitleyi seçin
 ```
 
 **Otomatik video üretimi (sonra açılacak):**
@@ -147,7 +156,7 @@ Siz: Onayla → hedefleme önerileri (Claude, limitlere sıkıştırılmış)
 
 ```
 app/
-  (panel)/            Özet, Paylaşımlar, Reklamlar, Ayarlar (+ video üretimi sayfaları, açılınca)
+  (panel)/            Özet, Paylaşımlar, Kitleler, Reklamlar (+ sonuç sayfası), Ayarlar (+ video üretimi, açılınca)
   api/cron/daily      Zamanlayıcının çağırdığı adres (CRON_SECRET ile korunur)
   api/webhooks/higgsfield  Video bitti bildirimi (imza doğrulamalı)
   api/images          Görsel yükleme
@@ -157,7 +166,8 @@ lib/
   guards.ts           "Onaysız yayın yok" ve bütçe limitleri
   higgsfield.ts       Video API + model listesi
   claude.ts           Metin ve hedefleme önerileri
-  meta.ts             Instagram/Facebook Reels + Marketing API
+  meta.ts             Instagram/Facebook paylaşım + Marketing API (hedefleme arama, kitleler, kampanya, sonuçlar)
+  audiences.ts        Kitle tanımı → Meta hedeflemesi, hazır stratejiler
   local-scheduler.ts  Bilgisayarınızda çalışan zamanlayıcı
   telegram.ts, storage.ts, supabase.ts, session.ts
 instrumentation.ts    Panel açılınca zamanlayıcıyı başlatır

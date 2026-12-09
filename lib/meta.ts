@@ -34,15 +34,20 @@ async function graph<T = Record<string, unknown>>(
   const url = `${GRAPH()}/${path.replace(/^\//, "")}`;
   const headers: Record<string, string> = {};
   if (opts.idempotencyKey) headers["X-Client-Idempotent-Key"] = opts.idempotencyKey;
-  const res =
-    method === "GET"
-      ? await fetch(`${url}?${p.toString()}`, { headers, cache: "no-store" })
-      : await fetch(url, {
-          method: "POST",
-          headers: { ...headers, "Content-Type": "application/x-www-form-urlencoded" },
-          body: p.toString(),
-          cache: "no-store",
-        });
+  let res: Response;
+  try {
+    res =
+      method === "GET"
+        ? await fetch(`${url}?${p.toString()}`, { headers, cache: "no-store" })
+        : await fetch(url, {
+            method: "POST",
+            headers: { ...headers, "Content-Type": "application/x-www-form-urlencoded" },
+            body: p.toString(),
+            cache: "no-store",
+          });
+  } catch {
+    throw new Error("Meta'ya bağlanılamadı. İnternet bağlantınızı kontrol edip tekrar deneyin.");
+  }
   const json = (await res.json().catch(() => ({}))) as T & GraphError;
   if (!res.ok || json.error) {
     const e = json.error;
@@ -217,28 +222,177 @@ export async function waitAdVideoReady(videoId: string, timeoutMs: number): Prom
   return false;
 }
 
+// ---------------------------------------------------------------------------
+// Hedefleme aramaları (Targeting Search API)
+// ---------------------------------------------------------------------------
+export type GeoResult = { key: string; name: string; type: string; region?: string; country_code?: string };
+export type DetailedResult = {
+  id: string;
+  name: string;
+  kind: "interests" | "behaviors" | "life_events";
+  size_lower?: number;
+  size_upper?: number;
+  path?: string[];
+  description?: string | null;
+};
+
+/** Türkiye'de il/ilçe/semt/mahalle/posta kodu arar. */
+export async function searchGeo(q: string): Promise<GeoResult[]> {
+  const r = await graph<{ data: GeoResult[] }>("GET", "search", {
+    type: "adgeolocation",
+    q,
+    country_code: "TR",
+    location_types: ["region", "city", "zip"],
+    limit: 15,
+  });
+  return (r.data ?? []).map((g) => ({ key: String(g.key), name: g.name, type: g.type, region: g.region, country_code: g.country_code }));
+}
+
+type RawDetailed = {
+  id: string;
+  name: string;
+  audience_size?: number;
+  audience_size_lower_bound?: number;
+  audience_size_upper_bound?: number;
+  path?: string[];
+  description?: string | null;
+};
+const toDetailed = (kind: DetailedResult["kind"]) => (x: RawDetailed): DetailedResult => ({
+  id: String(x.id),
+  name: x.name,
+  kind,
+  size_lower: x.audience_size_lower_bound ?? x.audience_size,
+  size_upper: x.audience_size_upper_bound ?? x.audience_size,
+  path: x.path,
+  description: x.description ?? null,
+});
+
+/** İlgi alanı arar (anahtar kelimenin Meta'daki karşılığı). */
+export async function searchInterests(q: string): Promise<DetailedResult[]> {
+  const r = await graph<{ data: RawDetailed[] }>("GET", "search", { type: "adinterest", q, limit: 20 });
+  return (r.data ?? []).map(toDetailed("interests"));
+}
+
+/** Verilen ilgi alanlarına benzer ilgi alanları önerir. */
+export async function suggestInterests(names: string[]): Promise<DetailedResult[]> {
+  if (!names.length) return [];
+  const r = await graph<{ data: RawDetailed[] }>("GET", "search", { type: "adinterestsuggestion", interest_list: names, limit: 20 });
+  return (r.data ?? []).map(toDetailed("interests"));
+}
+
+/** Yaşam olayları veya davranışların tam listesi. */
+export async function browseCategory(cls: "life_events" | "behaviors"): Promise<DetailedResult[]> {
+  const r = await graph<{ data: RawDetailed[] }>("GET", "search", { type: "adTargetingCategory", class: cls });
+  return (r.data ?? []).map(toDetailed(cls));
+}
+
+/** Hedeflemenin tahmini kitle büyüklüğü. */
+export async function reachEstimate(targeting: Record<string, unknown>): Promise<{ lower: number; upper: number }> {
+  type E = { users_lower_bound?: number; users_upper_bound?: number; estimate_ready?: boolean };
+  const r = await graph<E & { data?: E }>("GET", `${act()}/reachestimate`, { targeting_spec: targeting });
+  const d = r.data ?? r;
+  return { lower: Number(d.users_lower_bound ?? 0), upper: Number(d.users_upper_bound ?? 0) };
+}
+
+// ---------------------------------------------------------------------------
+// Özel kitleler (Custom Audiences)
+// ---------------------------------------------------------------------------
+const CA_TOS_HINT =
+  " — Özel kitle oluşturmak için reklam hesabında 'Özel Kitle Koşulları'nı bir kez kabul etmeniz gerekir: " +
+  "https://www.facebook.com/ads/manage/customaudiences/tos.php";
+
+/** Son N günde Instagram profilinizle VEYA Facebook sayfanızla etkileşime girenler. */
+export async function createEngagersAudience(retentionDays: number): Promise<string> {
+  const retention = Math.min(730, Math.max(1, retentionDays)) * 86400;
+  const rules: unknown[] = [
+    {
+      event_sources: [{ id: requireEnv("META_PAGE_ID"), type: "page" }],
+      retention_seconds: retention,
+      filter: { operator: "and", filters: [{ field: "event", operator: "eq", value: "page_engaged" }] },
+    },
+  ];
+  const igId = optionalEnv("META_IG_USER_ID");
+  if (igId) {
+    rules.push({
+      event_sources: [{ id: igId, type: "ig_business" }],
+      retention_seconds: retention,
+      filter: { operator: "and", filters: [{ field: "event", operator: "eq", value: "ig_business_profile_all" }] },
+    });
+  }
+  try {
+    const r = await graph<{ id: string }>("POST", `${act()}/customaudiences`, {
+      name: `Yatsan – Etkileşimde bulunanlar (${retentionDays} gün)`,
+      rule: { inclusions: { operator: "or", rules } },
+      prefill: 1,
+    });
+    return r.id;
+  } catch (e) {
+    throw new Error(`${e instanceof Error ? e.message : e}${CA_TOS_HINT}`);
+  }
+}
+
+/** Kaynak kitleye en çok benzeyen kişiler (Türkiye'de). Konum, reklam setinin hedeflemesinden gelir. */
+export async function createLookalike(originId: string, ratio: number): Promise<string> {
+  try {
+    const r = await graph<{ id: string }>("POST", `${act()}/customaudiences`, {
+      name: `Yatsan – Benzer kitle %${Math.round(ratio * 100)}`,
+      subtype: "LOOKALIKE",
+      origin_audience_id: originId,
+      lookalike_spec: { ratio },
+    });
+    return r.id;
+  } catch (e) {
+    throw new Error(
+      `${e instanceof Error ? e.message : e} — Benzer kitle için kaynak kitlede en az 100 kişi olmalı; etkileşim kitleniz büyüdükçe tekrar deneyin.`,
+    );
+  }
+}
+
+export async function customAudienceSize(id: string): Promise<number | null> {
+  const r = await graph<{ approximate_count_lower_bound?: number; approximate_count?: number }>("GET", id, {
+    fields: "approximate_count_lower_bound",
+  });
+  const n = r.approximate_count_lower_bound ?? r.approximate_count;
+  return typeof n === "number" ? n : null;
+}
+
+// ---------------------------------------------------------------------------
+// Kampanya yapısı: platform başına bir kampanya (otomatik bütçe dağıtımı / CBO),
+// her kitle için bir reklam seti. Bütçe platformlar arasında sabit oranla bölünür,
+// platform içinde Meta parayı en iyi sonuç veren kitleye kaydırır.
+// ---------------------------------------------------------------------------
 export type AdMedia =
   | { kind: "video"; videoId: string; thumbnailUrl: string }
   | { kind: "image"; imageUrl: string };
 
-export type AdPlan = {
+export type Goal = "reach" | "profile" | "video_views" | "traffic";
+export type Platform = "instagram" | "facebook";
+
+export const GOAL_CONFIG: Record<Goal, { objective: string; optimization: string }> = {
+  reach: { objective: "OUTCOME_AWARENESS", optimization: "REACH" },
+  profile: { objective: "OUTCOME_TRAFFIC", optimization: "PROFILE_VISIT" },
+  video_views: { objective: "OUTCOME_ENGAGEMENT", optimization: "THRUPLAY" },
+  traffic: { objective: "OUTCOME_TRAFFIC", optimization: "LINK_CLICKS" },
+};
+
+export type CampaignPlan = {
   name: string;
-  objective: "awareness" | "traffic";
+  goal: Goal;
   dailyBudgetMinor: number; // toplam günlük bütçe (en küçük para birimi)
-  instagramShare: number; // 0-100: bütçenin Instagram'a giden yüzdesi
+  instagramShare: number; // 0-100
   endTime: Date;
-  lat: number;
-  lng: number;
-  radiusKm: number;
-  ageMin: number;
-  ageMax: number;
-  gender: "all" | "female" | "male";
+  audiences: { id: string; name: string; targeting: (p: Platform) => Record<string, unknown> }[];
+  frequencyCap: number | null; // yalnızca erişim hedefinde: 7 günde en fazla N gösterim
   media: AdMedia;
   primaryText: string;
   headline: string;
-  link?: string;
+  website?: string;
+  instagramUsername?: string;
   idempotencyBase: string;
 };
+
+export type PlatformIds = { campaign_id: string; creative_id: string; adsets: { audience_id: string; adset_id: string; ad_id: string }[] };
+export type CampaignStructure = { instagram?: PlatformIds; facebook?: PlatformIds };
 
 /** Toplam günlük bütçeyi Instagram / Facebook olarak böler (en küçük birimde, toplam korunur). */
 export function splitBudget(totalMinor: number, instagramShare: number): { instagram: number; facebook: number } {
@@ -247,44 +401,40 @@ export function splitBudget(totalMinor: number, instagramShare: number): { insta
   return { instagram, facebook: totalMinor - instagram };
 }
 
-export type PausedAdIds = {
-  campaignId: string;
-  creativeId: string;
-  instagram: { adsetId: string; adId: string } | null;
-  facebook: { adsetId: string; adId: string } | null;
-};
+function profileLink(platform: Platform, p: CampaignPlan): string {
+  if (platform === "instagram") {
+    if (!p.instagramUsername) throw new Error("Profil ziyareti için Ayarlar'da Instagram kullanıcı adınızı girin.");
+    return `https://www.instagram.com/${p.instagramUsername.replace(/^@/, "")}`;
+  }
+  return `https://www.facebook.com/${requireEnv("META_PAGE_ID")}`;
+}
 
-/**
- * Kampanya + kreatif + platform başına bir reklam seti ve reklam oluşturur. HEPSİ PAUSED (harcama yok).
- * Meta tek reklam setinde platformlara yüzdeyle bütçe ayırmaya izin vermediği için Instagram ve
- * Facebook ayrı reklam setlerinde, bütçe ayarlardaki orana göre bölünerek kurulur.
- */
-export async function createPausedAd(p: AdPlan): Promise<PausedAdIds> {
-  const isTraffic = p.objective === "traffic";
-  if (isTraffic && !p.link) throw new Error("Trafik hedefi için Ayarlar'da web sitesi adresi gerekli.");
-  const split = splitBudget(p.dailyBudgetMinor, p.instagramShare);
+function buildCreativeSpec(platform: Platform, p: CampaignPlan): Record<string, unknown> {
+  const spec: Record<string, unknown> = { page_id: requireEnv("META_PAGE_ID") };
   const igId = optionalEnv("META_IG_USER_ID");
-  if (split.instagram > 0 && !igId) throw new Error("Instagram reklamı için META_IG_USER_ID gerekli.");
+  if (igId) spec.instagram_user_id = igId;
 
-  const campaign = await graph<{ id: string }>(
-    "POST",
-    `${act()}/campaigns`,
-    {
-      name: p.name,
-      objective: isTraffic ? "OUTCOME_TRAFFIC" : "OUTCOME_AWARENESS",
-      status: "PAUSED",
-      special_ad_categories: [],
-      is_adset_budget_sharing_enabled: false,
-    },
-    { idempotencyKey: `${p.idempotencyBase}-c` },
-  );
+  let link: string;
+  let cta: Record<string, unknown> | undefined;
+  if (p.goal === "profile") {
+    link = profileLink(platform, p);
+    cta = { type: platform === "instagram" ? "VIEW_INSTAGRAM_PROFILE" : "VISIT_PROFILE", value: { link } };
+  } else if (p.goal === "traffic") {
+    if (!p.website) throw new Error("Web sitesi trafiği için Ayarlar'da web sitesi adresi girin.");
+    link = p.website;
+    cta = { type: "LEARN_MORE", value: { link } };
+  } else {
+    // Erişim / video izlenme: bağlantı ikincil; web sitesi yoksa profil/sayfa adresi
+    link =
+      p.website ||
+      (platform === "instagram" && p.instagramUsername
+        ? `https://www.instagram.com/${p.instagramUsername.replace(/^@/, "")}`
+        : `https://www.facebook.com/${requireEnv("META_PAGE_ID")}`);
+    cta = undefined;
+  }
 
-  // Kreatif (iki reklam setinde de aynı kreatif kullanılır)
-  const cta = p.link ? { type: "LEARN_MORE", value: { link: p.link } } : undefined;
-  const objectStorySpec: Record<string, unknown> = { page_id: requireEnv("META_PAGE_ID") };
-  if (igId) objectStorySpec.instagram_user_id = igId;
   if (p.media.kind === "video") {
-    objectStorySpec.video_data = {
+    spec.video_data = {
       video_id: p.media.videoId,
       image_url: p.media.thumbnailUrl,
       message: p.primaryText,
@@ -292,69 +442,113 @@ export async function createPausedAd(p: AdPlan): Promise<PausedAdIds> {
       ...(cta ? { call_to_action: cta } : {}),
     };
   } else {
-    // Fotoğraf reklamı: link_data (görsel + bağlantı). Web sitesi yoksa Facebook sayfanıza yönlenir.
-    const link = p.link ?? `https://www.facebook.com/${requireEnv("META_PAGE_ID")}`;
-    objectStorySpec.link_data = {
+    spec.link_data = {
       picture: p.media.imageUrl,
       link,
       message: p.primaryText,
       name: p.headline,
-      call_to_action: { type: "LEARN_MORE", value: { link } },
+      call_to_action: cta ?? { type: "LEARN_MORE", value: { link } },
     };
   }
-  const creative = await graph<{ id: string }>(
-    "POST",
-    `${act()}/adcreatives`,
-    { name: `${p.name} – Kreatif`, object_story_spec: objectStorySpec },
-    { idempotencyKey: `${p.idempotencyBase}-k` },
-  );
+  return spec;
+}
 
-  const baseTargeting: Record<string, unknown> = {
-    geo_locations: {
-      custom_locations: [{ latitude: p.lat, longitude: p.lng, radius: p.radiusKm, distance_unit: "kilometer" }],
-      location_types: ["home", "recent"],
-    },
-    age_min: p.ageMin,
-    age_max: p.ageMax,
-    // Seçtiğiniz hedeflemeye sadık kalınsın (Advantage+ kitle genişletmesi kapalı).
-    targeting_automation: { advantage_audience: 0 },
-  };
-  if (p.gender === "male") baseTargeting.genders = [1];
-  if (p.gender === "female") baseTargeting.genders = [2];
+/** Tüm yapıyı DURAKLATILMIŞ kurar (harcama yok). */
+export async function createCampaignStructure(p: CampaignPlan): Promise<CampaignStructure> {
+  if (p.goal === "video_views" && p.media.kind !== "video") throw new Error("Video izlenme hedefi yalnızca video içeriklerde kullanılabilir.");
+  if (!p.audiences.length) throw new Error("En az bir kitle seçin.");
+  const cfg = GOAL_CONFIG[p.goal];
+  const split = splitBudget(p.dailyBudgetMinor, p.instagramShare);
+  const out: CampaignStructure = {};
 
-  const makeAdset = async (platform: "instagram" | "facebook", budget: number) => {
-    if (budget <= 0) return null;
+  for (const platform of ["instagram", "facebook"] as Platform[]) {
+    const budget = split[platform];
+    if (budget <= 0) continue;
+    if (platform === "instagram" && !optionalEnv("META_IG_USER_ID")) throw new Error("Instagram reklamı için META_IG_USER_ID gerekli.");
     const label = platform === "instagram" ? "Instagram" : "Facebook";
-    const adset = await graph<{ id: string }>(
+    const key = `${p.idempotencyBase}-${platform}`;
+
+    const campaign = await graph<{ id: string }>(
       "POST",
-      `${act()}/adsets`,
+      `${act()}/campaigns`,
       {
         name: `${p.name} – ${label}`,
-        campaign_id: campaign.id,
-        daily_budget: budget,
-        billing_event: "IMPRESSIONS",
-        optimization_goal: isTraffic ? "LINK_CLICKS" : "REACH",
+        objective: cfg.objective,
+        status: "PAUSED",
+        special_ad_categories: [],
+        daily_budget: budget, // kampanya bütçesi: Meta kitleler arasında en iyi sonuca göre dağıtır
         bid_strategy: "LOWEST_COST_WITHOUT_CAP",
-        destination_type: isTraffic ? "WEBSITE" : undefined,
+      },
+      { idempotencyKey: `${key}-c` },
+    );
+
+    let creativeId: string;
+    try {
+      creativeId = (
+        await graph<{ id: string }>(
+          "POST",
+          `${act()}/adcreatives`,
+          { name: `${p.name} – ${label} kreatif`, object_story_spec: buildCreativeSpec(platform, p) },
+          { idempotencyKey: `${key}-k` },
+        )
+      ).id;
+    } catch (e) {
+      if (p.goal === "profile") {
+        throw new Error(
+          `${e instanceof Error ? e.message : e} — Profil ziyareti reklamları Meta'da kademeli açılıyor; hesabınızda açık değilse "Erişim" hedefini kullanın.`,
+        );
+      }
+      throw e;
+    }
+
+    const adsets: PlatformIds["adsets"] = [];
+    for (const [i, aud] of p.audiences.entries()) {
+      const adsetParams: Record<string, unknown> = {
+        name: `${p.name} – ${label} – ${aud.name}`,
+        campaign_id: campaign.id,
+        billing_event: "IMPRESSIONS",
+        optimization_goal: cfg.optimization,
         start_time: Math.floor(Date.now() / 1000),
         end_time: Math.floor(p.endTime.getTime() / 1000),
-        targeting: { ...baseTargeting, publisher_platforms: [platform] },
+        targeting: aud.targeting(platform),
         status: "PAUSED",
-      },
-      { idempotencyKey: `${p.idempotencyBase}-s-${platform}` },
-    );
-    const ad = await graph<{ id: string }>(
-      "POST",
-      `${act()}/ads`,
-      { name: `${p.name} – ${label} reklamı`, adset_id: adset.id, creative: { creative_id: creative.id }, status: "PAUSED" },
-      { idempotencyKey: `${p.idempotencyBase}-a-${platform}` },
-    );
-    return { adsetId: adset.id, adId: ad.id };
-  };
+      };
+      if (p.goal === "profile") {
+        adsetParams.destination_type = platform === "instagram" ? "INSTAGRAM_PROFILE" : "FACEBOOK_PAGE";
+        adsetParams.promoted_object = { page_id: requireEnv("META_PAGE_ID") };
+      }
+      if (p.goal === "traffic") adsetParams.destination_type = "WEBSITE";
+      if (p.frequencyCap && (p.goal === "reach" || p.goal === "video_views")) {
+        adsetParams.frequency_control_specs = [{ event: "IMPRESSIONS", interval_days: 7, max_frequency: p.frequencyCap }];
+      }
+      const adset = await graph<{ id: string }>("POST", `${act()}/adsets`, adsetParams, { idempotencyKey: `${key}-s${i}` });
+      const ad = await graph<{ id: string }>(
+        "POST",
+        `${act()}/ads`,
+        { name: `${p.name} – ${label} – ${aud.name}`, adset_id: adset.id, creative: { creative_id: creativeId }, status: "PAUSED" },
+        { idempotencyKey: `${key}-a${i}` },
+      );
+      adsets.push({ audience_id: aud.id, adset_id: adset.id, ad_id: ad.id });
+    }
+    out[platform] = { campaign_id: campaign.id, creative_id: creativeId, adsets };
+  }
+  return out;
+}
 
-  const instagram = await makeAdset("instagram", split.instagram);
-  const facebook = await makeAdset("facebook", split.facebook);
-  return { campaignId: campaign.id, creativeId: creative.id, instagram, facebook };
+/** Tüm yapıyı başlatır: önce reklamlar ve reklam setleri, en son kampanyalar. */
+export async function activateStructure(s: CampaignStructure): Promise<void> {
+  for (const ps of [s.instagram, s.facebook]) {
+    if (!ps) continue;
+    for (const a of ps.adsets) {
+      await setObjectStatus(a.ad_id, "ACTIVE");
+      await setObjectStatus(a.adset_id, "ACTIVE");
+    }
+  }
+  for (const ps of [s.instagram, s.facebook]) if (ps) await setObjectStatus(ps.campaign_id, "ACTIVE");
+}
+
+export async function pauseStructure(s: CampaignStructure): Promise<void> {
+  for (const ps of [s.instagram, s.facebook]) if (ps) await setObjectStatus(ps.campaign_id, "PAUSED");
 }
 
 /** Durum değiştirir (ACTIVE / PAUSED). */
@@ -362,10 +556,68 @@ export async function setObjectStatus(objectId: string, status: "ACTIVE" | "PAUS
   await graph("POST", objectId, { status });
 }
 
-export async function campaignInsights(campaignId: string): Promise<Record<string, unknown> | null> {
-  const r = await graph<{ data: Record<string, unknown>[] }>("GET", `${campaignId}/insights`, {
-    fields: "spend,impressions,reach,clicks,cpm,ctr",
+// ---------------------------------------------------------------------------
+// Sonuçlar (Insights API)
+// ---------------------------------------------------------------------------
+type RawInsight = {
+  adset_id?: string;
+  spend?: string;
+  impressions?: string;
+  reach?: string;
+  frequency?: string;
+  clicks?: string;
+  inline_link_clicks?: string;
+  video_thruplay_watched_actions?: { action_type: string; value: string }[];
+  age?: string;
+  gender?: string;
+};
+export type AdsetInsight = {
+  adset_id: string;
+  spend: number;
+  impressions: number;
+  reach: number;
+  frequency: number;
+  clicks: number;
+  link_clicks: number;
+  thruplays: number;
+};
+const n = (v?: string) => (v ? Number(v) : 0);
+const thru = (r: RawInsight) => (r.video_thruplay_watched_actions ?? []).reduce((t, a) => t + Number(a.value || 0), 0);
+const INSIGHT_FIELDS = "adset_id,spend,impressions,reach,frequency,clicks,inline_link_clicks,video_thruplay_watched_actions";
+
+export async function campaignAdsetInsights(campaignId: string): Promise<AdsetInsight[]> {
+  const r = await graph<{ data: RawInsight[] }>("GET", `${campaignId}/insights`, {
+    level: "adset",
+    fields: INSIGHT_FIELDS,
     date_preset: "maximum",
   });
-  return r.data?.[0] ?? null;
+  return (r.data ?? []).map((x) => ({
+    adset_id: String(x.adset_id),
+    spend: n(x.spend),
+    impressions: n(x.impressions),
+    reach: n(x.reach),
+    frequency: n(x.frequency),
+    clicks: n(x.clicks),
+    link_clicks: n(x.inline_link_clicks),
+    thruplays: thru(x),
+  }));
+}
+
+export async function campaignAgeGender(
+  campaignId: string,
+): Promise<{ age: string; gender: string; spend: number; reach: number; clicks: number; link_clicks: number; thruplays: number }[]> {
+  const r = await graph<{ data: RawInsight[] }>("GET", `${campaignId}/insights`, {
+    breakdowns: "age,gender",
+    fields: "spend,reach,clicks,inline_link_clicks,video_thruplay_watched_actions",
+    date_preset: "maximum",
+  });
+  return (r.data ?? []).map((x) => ({
+    age: x.age ?? "?",
+    gender: x.gender ?? "?",
+    spend: n(x.spend),
+    reach: n(x.reach),
+    clicks: n(x.clicks),
+    link_clicks: n(x.inline_link_clicks),
+    thruplays: thru(x),
+  }));
 }

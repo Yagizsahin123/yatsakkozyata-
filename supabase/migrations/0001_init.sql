@@ -41,6 +41,8 @@ create table if not exists settings (
   max_campaign_days         int     not null default 14   check (max_campaign_days between 1 and 90),
   -- Reklam bütçesinin yüzde kaçı Instagram'a gider (kalanı Facebook'a)
   instagram_budget_share    int     not null default 75   check (instagram_budget_share between 0 and 100),
+  instagram_username        text    not null default '',  -- profil ziyareti reklamları için (örn. yatsankozyatagi)
+  frequency_cap_default     int     not null default 3    check (frequency_cap_default between 1 and 20),
   updated_at                timestamptz not null default now()
 );
 insert into settings (id) values (1) on conflict (id) do nothing;
@@ -98,22 +100,37 @@ create index if not exists generations_status_idx on generations (status);
 create index if not exists generations_created_idx on generations (created_at desc);
 
 -- ---------------------------------------------------------------------------
--- Hedefleme önerileri (onaydan sonra üretilir)
+-- Meta'da oluşturulan özel kitleler (etkileşimde bulunanlar, benzer kitleler)
+-- kind: engagers (Instagram + Facebook etkileşimi) | lookalike (benzer kitle)
 -- ---------------------------------------------------------------------------
-create table if not exists targeting_options (
+create table if not exists meta_custom_audiences (
   id               uuid primary key default gen_random_uuid(),
-  generation_id    uuid not null references generations(id) on delete cascade,
-  label            text not null,
-  objective        text not null check (objective in ('awareness', 'traffic')),
-  radius_km        numeric not null check (radius_km between 1 and 80),
-  age_min          int not null check (age_min between 18 and 65),
-  age_max          int not null check (age_max between 18 and 65),
-  gender           text not null check (gender in ('all', 'female', 'male')),
-  daily_budget_try int not null check (daily_budget_try > 0),
-  duration_days    int not null check (duration_days between 1 and 90),
-  rationale        text not null default '',
-  selected         boolean not null default false,
+  kind             text not null check (kind in ('engagers', 'lookalike')),
+  name             text not null,
+  meta_id          text not null unique,
+  source_meta_id   text,                     -- benzer kitlenin kaynağı
+  retention_days   int,
+  ratio            numeric,                  -- benzer kitle oranı (0.01 = %1)
+  approx_count     bigint,
   created_at       timestamptz not null default now()
+);
+
+-- ---------------------------------------------------------------------------
+-- Kitle kütüphanesi: kaydedilmiş hedeflemeler (bölge, yaş, ilgi alanı, özel kitle)
+-- spec yapısı lib/audiences.ts içindeki AudienceSpec tipindedir.
+-- ---------------------------------------------------------------------------
+create table if not exists audiences (
+  id             uuid primary key default gen_random_uuid(),
+  name           text not null,
+  description    text not null default '',
+  preset         text,                       -- hazır strateji anahtarı (varsa)
+  spec           jsonb not null,
+  est_lower      bigint,                     -- Meta tahmini kitle büyüklüğü
+  est_upper      bigint,
+  est_at         timestamptz,
+  active         boolean not null default true,
+  created_at     timestamptz not null default now(),
+  updated_at     timestamptz not null default now()
 );
 
 -- ---------------------------------------------------------------------------
@@ -166,32 +183,30 @@ create table if not exists ad_campaigns (
   -- Reklamın kaynağı: üretilen video (generation) VEYA yüklediğiniz paylaşım (post)
   generation_id        uuid references generations(id) on delete cascade,
   post_id              uuid references posts(id) on delete cascade,
-  targeting_option_id  uuid references targeting_options(id) on delete set null,
   status               text not null default 'creating',
-  objective            text not null,
-  radius_km            numeric not null,
-  age_min              int not null,
-  age_max              int not null,
-  gender               text not null,
+  -- reach: erişim · profile: profil/sayfa ziyareti · video_views: video izlenme · traffic: web sitesi
+  goal                 text not null check (goal in ('reach', 'profile', 'video_views', 'traffic')),
+  audience_ids         uuid[] not null,      -- seçilen kitleler (her biri ayrı reklam seti)
+  audience_names       text[] not null default '{}',
   daily_budget_try     int not null,          -- toplam günlük bütçe (iki platform birlikte)
   duration_days        int not null,
   instagram_share      int not null default 75,
+  frequency_cap        int,                   -- erişimde: 7 günde en fazla kaç gösterim
   currency             text,
   meta_video_id        text,
-  meta_campaign_id     text,
-  meta_adset_id        text,   -- Instagram reklam seti
-  meta_ad_id           text,   -- Instagram reklamı
-  meta_adset_id_fb     text,   -- Facebook reklam seti
-  meta_ad_id_fb        text,   -- Facebook reklamı
-  meta_creative_id     text,
+  -- Meta tarafındaki yapı: { instagram: {campaign_id, creative_id, adsets:[{audience_id, adset_id, ad_id}]}, facebook: {...} }
+  structure            jsonb not null default '{}',
   end_time             timestamptz,
   last_spend           numeric,
-  last_insights        jsonb,
+  last_insights        jsonb,                 -- reklam seti ve yaş/cinsiyet kırılımları
+  insights_at          timestamptz,
+  recommendations      text,                  -- Claude'un sonuç yorumu
   error                text,
   created_at           timestamptz not null default now(),
   activated_at         timestamptz,
   paused_at            timestamptz,
-  check ((generation_id is null) <> (post_id is null))
+  check ((generation_id is null) <> (post_id is null)),
+  check (cardinality(audience_ids) between 1 and 5)
 );
 
 -- status: processing | published | error
@@ -236,7 +251,8 @@ create index if not exists audit_log_at_idx on audit_log (at desc);
 alter table settings          enable row level security;
 alter table images            enable row level security;
 alter table generations       enable row level security;
-alter table targeting_options enable row level security;
+alter table audiences         enable row level security;
+alter table meta_custom_audiences enable row level security;
 alter table publications      enable row level security;
 alter table ad_campaigns      enable row level security;
 alter table webhook_events    enable row level security;

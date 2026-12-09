@@ -1,5 +1,6 @@
 import "server-only";
-import { generateCreative, suggestPostCaption, suggestTargeting } from "./claude";
+import { buildTargeting, getAudience } from "./audiences";
+import { analyzeAdResults, generateCreative, suggestPostCaption } from "./claude";
 import {
   audit,
   errorMessage,
@@ -7,17 +8,19 @@ import {
   getSettings,
   IN_PROGRESS,
   updateGeneration,
-  adSourcePath,
+  RESULT_LABELS,
   type AdCampaign,
+  type AdGoal,
+  type AdInsights,
+  type InsightRow,
   type Generation,
   type ImageRow,
   type Post,
   type PostPublication,
   type Publication,
-  type TargetingOption,
 } from "./data";
 import { appUrl, optionalEnv } from "./env";
-import { assertApproved, assertBudget, clampTargeting } from "./guards";
+import { assertApproved, assertBudget } from "./guards";
 import { estimateUsd, getModel, getRequestStatus, snapDuration, submitImageToVideo } from "./higgsfield";
 import * as meta from "./meta";
 import { downloadPath, prepareFeedImage, publicUrl, removePaths, signedUploadUrl, uploadBuffer } from "./storage";
@@ -328,41 +331,6 @@ export async function updateTexts(
   if (pubs?.length) throw new Error("Paylaşılmış içeriğin metni değiştirilemez.");
   await updateGeneration(genId, t);
   await audit("admin", "generation.texts_edited", genId);
-}
-
-// ===========================================================================
-// 3) HEDEFLEME ÖNERİLERİ
-// ===========================================================================
-
-export async function createTargetingOptions(genId: string): Promise<void> {
-  const g = await getGeneration(genId);
-  assertApproved(g);
-  const s = await getSettings();
-  const suggestions = await suggestTargeting({
-    settings: s,
-    caption: g.caption,
-    adText: g.ad_primary_text,
-    hasWebsite: !!s.website_url,
-  });
-  const rows = suggestions.slice(0, 3).map((o) => {
-    const c = clampTargeting(o, s);
-    return {
-      generation_id: genId,
-      label: c.label,
-      objective: s.website_url ? c.objective : "awareness",
-      radius_km: c.radius_km,
-      age_min: c.age_min,
-      age_max: c.age_max,
-      gender: c.gender,
-      daily_budget_try: c.daily_budget_try,
-      duration_days: c.duration_days,
-      rationale: c.rationale,
-    };
-  });
-  await db().from("targeting_options").delete().eq("generation_id", genId).eq("selected", false);
-  const { error } = await db().from("targeting_options").insert(rows);
-  if (error) throw new Error(`Hedefleme önerileri kaydedilemedi: ${error.message}`);
-  await audit("system", "targeting.suggested", genId, { count: rows.length });
 }
 
 // ===========================================================================
@@ -726,14 +694,11 @@ export async function deletePost(id: string): Promise<void> {
 export type AdSource = { kind: "generation"; id: string } | { kind: "post"; id: string };
 
 export type AdInput = {
-  targetingOptionId: string | null;
-  objective: "awareness" | "traffic";
-  radius_km: number;
-  age_min: number;
-  age_max: number;
-  gender: "all" | "female" | "male";
+  audienceIds: string[];
+  goal: AdGoal;
   daily_budget_try: number;
   duration_days: number;
+  frequency_cap: number | null;
 };
 
 type ResolvedSource = {
@@ -776,15 +741,34 @@ async function resolveSource(src: AdSource): Promise<ResolvedSource> {
 const sourceOf = (ad: AdCampaign): AdSource =>
   ad.post_id ? { kind: "post", id: ad.post_id } : { kind: "generation", id: ad.generation_id! };
 
+async function getAd(id: string): Promise<AdCampaign> {
+  return must(await db().from("ad_campaigns").select("*").eq("id", id).single(), "Reklam bulunamadı") as AdCampaign;
+}
+
 export async function createAdDraft(src: AdSource, input: AdInput): Promise<string> {
   const resolved = await resolveSource(src); // ← onaysız reklam YOK
   const s = await getSettings();
-  const c = clampTargeting(input, s);
-  if (c.daily_budget_try !== input.daily_budget_try || c.duration_days !== input.duration_days) {
-    throw new Error("Bütçe veya süre limitleri aşıyor. Değerleri düşürün ya da Ayarlar'dan limitleri artırın.");
+  const ids = [...new Set(input.audienceIds)];
+  if (!ids.length) throw new Error("En az bir kitle seçin.");
+  if (ids.length > 5) throw new Error("En fazla 5 kitle seçebilirsiniz.");
+  const auds = await Promise.all(ids.map(getAudience));
+  assertBudget(input, s);
+  if (input.goal === "traffic" && !s.website_url) throw new Error("Web sitesi trafiği için Ayarlar'da web sitesi adresi girin.");
+  if (input.goal === "video_views" && resolved.media.kind !== "video") throw new Error("Video izlenme hedefi yalnızca videolarda kullanılabilir.");
+  if (input.goal === "profile" && s.instagram_budget_share > 0 && !s.instagram_username) {
+    throw new Error("Profil ziyareti hedefi için Ayarlar'da Instagram kullanıcı adınızı girin.");
   }
-  assertBudget(c, s);
-  if (input.objective === "traffic" && !s.website_url) throw new Error("Trafik hedefi için Ayarlar'da web sitesi adresi girin.");
+  // Meta, kampanya bütçesini kitleler arasında dağıtır; her platformda kitle başına makul bir pay kalsın.
+  const minPerAudience = 20;
+  const smallest = Math.min(
+    ...[s.instagram_budget_share, 100 - s.instagram_budget_share].filter((x) => x > 0).map((x) => (input.daily_budget_try * x) / 100),
+  );
+  if (smallest / ids.length < minPerAudience) {
+    throw new Error(
+      `Günlük bütçe seçtiğiniz ${ids.length} kitle için düşük: her platformda kitle başına en az ~${minPerAudience} TL kalmalı. ` +
+        "Daha az kitle seçin veya bütçeyi artırın.",
+    );
+  }
 
   const row = must(
     await db()
@@ -792,39 +776,35 @@ export async function createAdDraft(src: AdSource, input: AdInput): Promise<stri
       .insert({
         generation_id: src.kind === "generation" ? src.id : null,
         post_id: src.kind === "post" ? src.id : null,
-        targeting_option_id: input.targetingOptionId,
         status: "creating",
-        objective: input.objective,
-        radius_km: c.radius_km,
-        age_min: c.age_min,
-        age_max: c.age_max,
-        gender: c.gender,
-        daily_budget_try: c.daily_budget_try,
-        duration_days: c.duration_days,
+        goal: input.goal,
+        audience_ids: ids,
+        audience_names: auds.map((a) => a.name),
+        daily_budget_try: input.daily_budget_try,
+        duration_days: input.duration_days,
         instagram_share: s.instagram_budget_share,
+        frequency_cap: input.goal === "reach" || input.goal === "video_views" ? input.frequency_cap : null,
       })
       .select("id")
       .single(),
     "Reklam kaydı oluşturulamadı",
   ) as { id: string };
 
-  if (input.targetingOptionId) {
-    await db().from("targeting_options").update({ selected: true }).eq("id", input.targetingOptionId);
-  }
-  await audit("admin", "ad.draft_created", resolved.genId, { ad_id: row.id, source: src, ...c, instagram_share: s.instagram_budget_share });
+  await audit("admin", "ad.draft_created", resolved.genId, { ad_id: row.id, source: src, ...input });
   await buildPausedAd(row.id);
   return row.id;
 }
 
-/** Meta tarafında (gerekirse videoyu yükleyip) kampanyayı PAUSED olarak kurar. Tekrar çağrılabilir. */
+/** Meta tarafında (gerekirse videoyu yükleyip) tüm yapıyı DURAKLATILMIŞ kurar. Tekrar çağrılabilir. */
 export async function buildPausedAd(adRowId: string): Promise<void> {
-  const ad = must(await db().from("ad_campaigns").select("*").eq("id", adRowId).single(), "Reklam bulunamadı") as AdCampaign;
+  const ad = await getAd(adRowId);
   if (!["creating", "error"].includes(ad.status)) return;
   const src = await resolveSource(sourceOf(ad));
   const s = await getSettings();
   assertBudget(ad, s);
 
   try {
+    const auds = await Promise.all(ad.audience_ids.map(getAudience));
     const currency = ad.currency ?? (await meta.adAccountCurrency());
     let media: meta.AdMedia;
     if (src.media.kind === "video") {
@@ -841,40 +821,26 @@ export async function buildPausedAd(adRowId: string): Promise<void> {
     }
 
     const endTime = new Date(Date.now() + ad.duration_days * 86400000);
-    const ids = await meta.createPausedAd({
+    const structure = await meta.createCampaignStructure({
       name: `Yatsan ${new Date().toLocaleDateString("tr-TR")} ${ad.id.slice(0, 6)}`,
-      objective: ad.objective,
+      goal: ad.goal,
       dailyBudgetMinor: meta.toMinorUnits(ad.daily_budget_try, currency),
       instagramShare: ad.instagram_share,
       endTime,
-      lat: s.store_lat,
-      lng: s.store_lng,
-      radiusKm: Number(ad.radius_km),
-      ageMin: ad.age_min,
-      ageMax: ad.age_max,
-      gender: ad.gender,
+      audiences: auds.map((a) => ({ id: a.id, name: a.name, targeting: (pl: meta.Platform) => buildTargeting(a.spec, s, pl) })),
+      frequencyCap: ad.frequency_cap,
       media,
       primaryText: src.primaryText,
       headline: src.headline,
-      link: s.website_url || undefined,
+      website: s.website_url || undefined,
+      instagramUsername: s.instagram_username || undefined,
       idempotencyBase: ad.id,
     });
     await db()
       .from("ad_campaigns")
-      .update({
-        status: "paused_ready",
-        currency,
-        meta_campaign_id: ids.campaignId,
-        meta_creative_id: ids.creativeId,
-        meta_adset_id: ids.instagram?.adsetId ?? null,
-        meta_ad_id: ids.instagram?.adId ?? null,
-        meta_adset_id_fb: ids.facebook?.adsetId ?? null,
-        meta_ad_id_fb: ids.facebook?.adId ?? null,
-        end_time: endTime.toISOString(),
-        error: null,
-      })
+      .update({ status: "paused_ready", currency, structure, end_time: endTime.toISOString(), error: null })
       .eq("id", ad.id);
-    await audit("admin", "ad.paused_created", src.genId, { ad_id: ad.id, ...ids });
+    await audit("admin", "ad.paused_created", src.genId, { ad_id: ad.id, structure });
   } catch (e) {
     const msg = errorMessage(e);
     await db().from("ad_campaigns").update({ status: "error", error: msg }).eq("id", ad.id);
@@ -885,13 +851,9 @@ export async function buildPausedAd(adRowId: string): Promise<void> {
 
 /** Reklamı başlatır (HARCAMA BAŞLAR). Yalnızca açık onayla, limit kontrolünden sonra. */
 export async function activateAd(adRowId: string, confirmedTotalTry: number): Promise<void> {
-  const ad = must(await db().from("ad_campaigns").select("*").eq("id", adRowId).single(), "Reklam bulunamadı") as AdCampaign;
+  const ad = await getAd(adRowId);
   if (!["paused_ready", "paused"].includes(ad.status)) throw new Error("Bu reklam başlatılamaz (durum: " + ad.status + ").");
-  const pairs = [
-    [ad.meta_adset_id, ad.meta_ad_id],
-    [ad.meta_adset_id_fb, ad.meta_ad_id_fb],
-  ].filter(([a, b]) => a && b) as [string, string][];
-  if (!ad.meta_campaign_id || !pairs.length) throw new Error("Reklam Meta'da tam kurulmamış.");
+  if (!ad.structure.instagram && !ad.structure.facebook) throw new Error("Reklam Meta'da tam kurulmamış.");
   const src = await resolveSource(sourceOf(ad)); // onay kontrolü
   const s = await getSettings();
   assertBudget(ad, s);
@@ -899,43 +861,95 @@ export async function activateAd(adRowId: string, confirmedTotalTry: number): Pr
   if (confirmedTotalTry !== total) throw new Error("Onaylanan toplam bütçe, reklamın bütçesiyle eşleşmiyor.");
   if (ad.end_time && new Date(ad.end_time).getTime() < Date.now()) throw new Error("Reklamın bitiş tarihi geçmiş.");
 
-  for (const [adsetId, adId] of pairs) {
-    await meta.setObjectStatus(adId, "ACTIVE");
-    await meta.setObjectStatus(adsetId, "ACTIVE");
-  }
-  await meta.setObjectStatus(ad.meta_campaign_id, "ACTIVE");
+  await meta.activateStructure(ad.structure);
   await db().from("ad_campaigns").update({ status: "active", activated_at: new Date().toISOString() }).eq("id", ad.id);
   await audit("admin", "ad.activated", src.genId, { ad_id: ad.id, daily: ad.daily_budget_try, days: ad.duration_days, total });
   let link: string | undefined;
   try {
-    link = `${appUrl()}${adSourcePath(ad)}`;
+    link = `${appUrl()}/campaigns/${ad.id}`;
   } catch {
     link = undefined;
   }
   await notify(
     "💸 Reklam başlatıldı",
-    `Günlük ${ad.daily_budget_try} TL × ${ad.duration_days} gün (en fazla ${total} TL), ${ad.radius_km} km yarıçap. ` +
-      `Instagram %${ad.instagram_share} / Facebook %${100 - ad.instagram_share}.`,
+    `Günlük ${ad.daily_budget_try} TL × ${ad.duration_days} gün (en fazla ${total} TL). ` +
+      `Kitleler: ${ad.audience_names.join(", ")}. Instagram %${ad.instagram_share} / Facebook %${100 - ad.instagram_share}.`,
     link,
   );
 }
 
 export async function pauseAd(adRowId: string): Promise<void> {
-  const ad = must(await db().from("ad_campaigns").select("*").eq("id", adRowId).single(), "Reklam bulunamadı") as AdCampaign;
-  if (!ad.meta_campaign_id) throw new Error("Reklam Meta'da bulunamadı.");
-  await meta.setObjectStatus(ad.meta_campaign_id, "PAUSED");
+  const ad = await getAd(adRowId);
+  if (!ad.structure.instagram && !ad.structure.facebook) throw new Error("Reklam Meta'da bulunamadı.");
+  await meta.pauseStructure(ad.structure);
   await db().from("ad_campaigns").update({ status: "paused", paused_at: new Date().toISOString() }).eq("id", ad.id);
   await audit("admin", "ad.paused", ad.generation_id, { ad_id: ad.id });
 }
 
+/** Hedefe göre "sonuç" sayısı. */
+function resultOf(goal: AdGoal, x: { reach: number; clicks: number; link_clicks: number; thruplays: number }): number {
+  if (goal === "reach") return x.reach;
+  if (goal === "video_views") return x.thruplays;
+  if (goal === "traffic") return x.link_clicks;
+  return x.clicks; // profil ziyareti: tıklama (profil/sayfaya gidiş)
+}
+
+/** Kitle × platform ve yaş/cinsiyet bazında sonuçları Meta'dan çeker. */
 export async function refreshAdInsights(adRowId: string): Promise<void> {
-  const ad = must(await db().from("ad_campaigns").select("*").eq("id", adRowId).single(), "Reklam bulunamadı") as AdCampaign;
-  if (!ad.meta_campaign_id) return;
-  const ins = await meta.campaignInsights(ad.meta_campaign_id);
+  const ad = await getAd(adRowId);
+  const nameOf = (audId: string) => ad.audience_names[ad.audience_ids.indexOf(audId)] ?? "?";
+  const rows: InsightRow[] = [];
+  const ageGender = new Map<string, { age: string; gender: string; spend: number; reach: number; results: number }>();
+  for (const platform of ["instagram", "facebook"] as const) {
+    const ps = ad.structure[platform];
+    if (!ps) continue;
+    const ins = await meta.campaignAdsetInsights(ps.campaign_id);
+    for (const a of ps.adsets) {
+      const x = ins.find((i) => i.adset_id === a.adset_id) ?? { spend: 0, impressions: 0, reach: 0, frequency: 0, clicks: 0, link_clicks: 0, thruplays: 0 };
+      const results = resultOf(ad.goal, x);
+      rows.push({
+        platform,
+        audience_id: a.audience_id,
+        audience_name: nameOf(a.audience_id),
+        spend: x.spend,
+        impressions: x.impressions,
+        reach: x.reach,
+        frequency: x.frequency,
+        clicks: x.clicks,
+        results,
+        cost_per_result: results > 0 ? x.spend / results : null,
+      });
+    }
+    for (const g of await meta.campaignAgeGender(ps.campaign_id)) {
+      const k = `${g.age}|${g.gender}`;
+      const cur = ageGender.get(k) ?? { age: g.age, gender: g.gender, spend: 0, reach: 0, results: 0 };
+      cur.spend += g.spend;
+      cur.reach += g.reach;
+      cur.results += resultOf(ad.goal, g);
+      ageGender.set(k, cur);
+    }
+  }
+  const insights: AdInsights = { rows, age_gender: [...ageGender.values()] };
   await db()
     .from("ad_campaigns")
-    .update({ last_insights: ins, last_spend: ins?.spend ? Number(ins.spend) : 0 })
+    .update({ last_insights: insights, last_spend: rows.reduce((t, r) => t + r.spend, 0), insights_at: new Date().toISOString() })
     .eq("id", ad.id);
 }
 
-export type { TargetingOption };
+/** Claude sonuçları yorumlar ve bir sonraki kampanya için öneri yazar. */
+export async function analyzeAd(adRowId: string): Promise<void> {
+  const ad = await getAd(adRowId);
+  if (!ad.last_insights?.rows.length) throw new Error("Önce 'Sonuçları getir' ile verileri çekin.");
+  const text = await analyzeAdResults({
+    settings: await getSettings(),
+    goal: ad.goal,
+    resultLabel: RESULT_LABELS[ad.goal],
+    dailyBudget: ad.daily_budget_try,
+    days: ad.duration_days,
+    instagramShare: ad.instagram_share,
+    insights: ad.last_insights,
+  });
+  await db().from("ad_campaigns").update({ recommendations: text }).eq("id", ad.id);
+  await audit("admin", "ad.analyzed", ad.generation_id, { ad_id: ad.id });
+}
+

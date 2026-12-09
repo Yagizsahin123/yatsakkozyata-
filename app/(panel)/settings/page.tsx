@@ -85,6 +85,7 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
             <Text name="fixed_cta" label="Sabit çağrı cümlesi" value={s.fixed_cta} />
             <Text name="fixed_hashtags" label="Sabit hashtag'ler" value={s.fixed_hashtags} />
             <Text name="website_url" label="Web sitesi (https://…, isteğe bağlı)" value={s.website_url} />
+            <Text name="instagram_username" label="Instagram kullanıcı adı (profil ziyareti reklamları için)" value={s.instagram_username} />
             <Text name="store_address" label="Mağaza adresi" value={s.store_address} />
             <Num name="store_lat" label="Enlem (Google Haritalar'dan)" value={s.store_lat} step="0.000001" />
             <Num name="store_lng" label="Boylam" value={s.store_lng} step="0.000001" />
@@ -116,6 +117,7 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
             <Num name="max_campaign_total_try" label="Kampanya başı en fazla toplam (TL)" value={s.max_campaign_total_try} min={1} />
             <Num name="max_campaign_days" label="En uzun kampanya (gün)" value={s.max_campaign_days} min={1} max={90} />
             <Num name="instagram_budget_share" label="Bütçenin Instagram payı (%) — kalanı Facebook" value={s.instagram_budget_share} min={0} max={100} />
+            <Num name="frequency_cap_default" label="Varsayılan sıklık sınırı (7 günde gösterim)" value={s.frequency_cap_default} min={1} max={20} />
           </div>
           <p className="mt-2 text-xs text-gray-500">
             Bu limitler sunucu tarafında zorunludur; aşan reklam oluşturulamaz ve başlatılamaz. Her reklamda Instagram ve Facebook için

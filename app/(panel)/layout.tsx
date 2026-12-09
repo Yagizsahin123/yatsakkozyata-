@@ -6,6 +6,7 @@ import { getSettings } from "@/lib/data";
 const nav = [
   { href: "/", label: "Özet" },
   { href: "/posts", label: "Paylaşımlar" },
+  { href: "/audiences", label: "Kitleler" },
   { href: "/campaigns", label: "Reklamlar" },
   { href: "/settings", label: "Ayarlar" },
 ];

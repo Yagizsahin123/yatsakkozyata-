@@ -2,7 +2,7 @@ import "server-only";
 import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
-import type { Settings } from "./data";
+import type { AdInsights, Settings } from "./data";
 import { requireEnv } from "./env";
 
 // Model: Claude Opus 5.5. Yapılandırılmış çıktı (JSON şeması) + sunucu tarafı
@@ -114,60 +114,6 @@ export async function generateCreative(opts: {
 }
 
 // ---------------------------------------------------------------------------
-// 2) Hedefleme önerileri (onaydan sonra)
-// ---------------------------------------------------------------------------
-export const TargetingSchema = z.object({
-  options: z
-    .array(
-      z.object({
-        label: z.string().describe("Kısa ad, örn. 'Yakın çevre – dar bütçe'"),
-        objective: z.enum(["awareness", "traffic"]).describe("awareness = erişim/bilinirlik, traffic = web/harita bağlantısına tıklama"),
-        radius_km: z.number().describe("Mağaza çevresinde yarıçap (km), 1-80 arası"),
-        age_min: z.number().int().describe("18-65"),
-        age_max: z.number().int().describe("18-65"),
-        gender: z.enum(["all", "female", "male"]),
-        daily_budget_try: z.number().int().describe("Günlük bütçe (TL)"),
-        duration_days: z.number().int().describe("Kampanya süresi (gün)"),
-        rationale: z.string().describe("Neden bu seçenek? 1-2 cümle, Türkçe."),
-      }),
-    )
-    .describe("Tam olarak 3 seçenek: temkinli, dengeli, geniş erişim."),
-});
-export type TargetingSuggestion = z.infer<typeof TargetingSchema>["options"][number];
-
-export async function suggestTargeting(opts: {
-  settings: Settings;
-  caption: string;
-  adText: string;
-  hasWebsite: boolean;
-}): Promise<TargetingSuggestion[]> {
-  const s = opts.settings;
-  const system = [
-    "Sen yerel işletmeler için Meta (Instagram/Facebook) reklam planlayıcısısın.",
-    "Fiziksel mağazaya müşteri çekmeye odaklan: mağaza çevresinde yarıçap hedeflemesi kullan.",
-    "Kesin limitler (asla aşma):",
-    `- Günlük bütçe en fazla ${s.max_daily_budget_try} TL`,
-    `- Toplam (günlük × gün) en fazla ${s.max_campaign_total_try} TL`,
-    `- Süre en fazla ${s.max_campaign_days} gün`,
-    "- Yarıçap 1-80 km, yaş 18-65",
-    opts.hasWebsite ? "" : "- Web sitesi yok: objective her zaman 'awareness' olmalı.",
-    "",
-    brandContext(s),
-    `Mağaza konumu: ${s.store_lat}, ${s.store_lng} (İstanbul Anadolu Yakası, Kozyatağı).`,
-  ]
-    .filter(Boolean)
-    .join("\n");
-
-  const out = await runStructured(TargetingSchema, system, [
-    {
-      type: "text",
-      text: `Onaylanan içerik:\nAçıklama: ${opts.caption}\nReklam metni: ${opts.adText}\n\n3 hedefleme seçeneği öner.`,
-    },
-  ]);
-  return out.options;
-}
-
-// ---------------------------------------------------------------------------
 // 3) Yüklediğiniz fotoğraf/video için açıklama önerisi
 // ---------------------------------------------------------------------------
 export const PostCaptionSchema = z.object({
@@ -200,4 +146,41 @@ export async function suggestPostCaption(opts: {
   const out = await runStructured(PostCaptionSchema, system, content);
   const tags = out.hashtags.map((h) => (h.startsWith("#") ? h : `#${h}`)).join(" ");
   return `${out.caption}\n\n${tags}`.trim();
+}
+
+// ---------------------------------------------------------------------------
+// 4) Reklam sonuçlarını yorumlama — bir sonraki kampanyayı iyileştirmek için
+// ---------------------------------------------------------------------------
+export async function analyzeAdResults(o: {
+  settings: Settings;
+  goal: string;
+  resultLabel: string;
+  dailyBudget: number;
+  days: number;
+  instagramShare: number;
+  insights: AdInsights;
+}): Promise<string> {
+  const Schema = z.object({
+    summary: z.string().describe("2-3 cümlelik özet: ne iyi gitti, ne kötü gitti."),
+    recommendations: z
+      .array(z.string())
+      .describe("3-6 somut öneri. Her biri tek cümle: hangi kitle/yaş/platform için ne yapılmalı (bütçe kaydır, kitleyi kapat, yarıçapı değiştir vb.)."),
+  });
+  const system = [
+    "Sen yerel bir mağazanın Meta (Instagram/Facebook) reklam sonuçlarını yorumlayan uzmansın.",
+    "Yalnızca verilen rakamlara dayan; uydurma. Veri azsa (ör. 1000 gösterimden az) bunu söyle ve kesin hüküm verme.",
+    "Kitle başı sonuç maliyetini (TL) karşılaştır, sıklığı (frequency) 3'ü geçen kitlelerde reklam yorgunluğu uyarısı ver.",
+    `Mağaza: ${o.settings.brand_name}, ${o.settings.store_address}.`,
+    `Bütçenin %${o.instagramShare}'i Instagram'a gider; bu oran mağaza sahibinin tercihidir, değiştirmeyi yalnızca veriler çok net gösteriyorsa öner.`,
+  ].join("\n");
+  const out = await runStructured(Schema, system, [
+    {
+      type: "text",
+      text:
+        `Hedef: ${o.goal} (sonuç = ${o.resultLabel}). Günlük ${o.dailyBudget} TL × ${o.days} gün.\n\n` +
+        `Kitle × platform sonuçları (JSON):\n${JSON.stringify(o.insights.rows)}\n\n` +
+        `Yaş/cinsiyet kırılımı (JSON):\n${JSON.stringify(o.insights.age_gender)}`,
+    },
+  ]);
+  return `${out.summary}\n\n${out.recommendations.map((r) => `• ${r}`).join("\n")}`;
 }

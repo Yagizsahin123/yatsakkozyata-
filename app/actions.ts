@@ -7,6 +7,8 @@ import { requireAdmin } from "@/lib/auth";
 import { audit, errorMessage, getSettings, type Settings } from "@/lib/data";
 import { requireEnv } from "@/lib/env";
 import { estimateUsd, getModel, MODELS, snapDuration } from "@/lib/higgsfield";
+import * as A from "@/lib/audiences";
+import * as meta from "@/lib/meta";
 import * as P from "@/lib/pipeline";
 import { createSessionToken, passwordMatches, SESSION_COOKIE, SESSION_DAYS } from "@/lib/session";
 import { removePaths } from "@/lib/storage";
@@ -88,12 +90,7 @@ export async function approve(formData: FormData) {
   } catch (e) {
     back(path, "err", errorMessage(e));
   }
-  try {
-    await P.createTargetingOptions(id);
-  } catch (e) {
-    back(path, "err", `Onaylandı, ancak hedefleme önerileri üretilemedi: ${errorMessage(e)} — "Önerileri yeniden üret" ile tekrar deneyin.`);
-  }
-  back(path, "msg", "Onaylandı. Hedefleme önerileri hazır.");
+  back(path, "msg", "Onaylandı. Artık paylaşabilir ve reklam kampanyası kurabilirsiniz.");
 }
 
 export async function reject(formData: FormData) {
@@ -143,17 +140,6 @@ export async function saveTexts(formData: FormData) {
   back(`/content/${id}`, "msg", "Metinler kaydedildi.");
 }
 
-export async function resuggestTargeting(formData: FormData) {
-  await requireAdmin();
-  const id = str(formData, "id");
-  try {
-    await P.createTargetingOptions(id);
-  } catch (e) {
-    back(`/content/${id}`, "err", errorMessage(e));
-  }
-  back(`/content/${id}`, "msg", "Yeni hedefleme önerileri hazır.");
-}
-
 // ---------------------------------------------------------------------------
 // Yayın ve reklam (yalnızca onaylı içerik — kontrol pipeline içinde de yapılır)
 // ---------------------------------------------------------------------------
@@ -177,23 +163,105 @@ export async function createAd(formData: FormData) {
   const id = str(formData, "id");
   const isPost = str(formData, "source") === "post";
   const path = isPost ? `/posts/${id}` : `/content/${id}`;
-  const objective = str(formData, "objective") === "traffic" ? "traffic" : "awareness";
-  const gender = (["all", "female", "male"] as const).find((g) => g === str(formData, "gender")) ?? "all";
+  const goals = ["reach", "profile", "video_views", "traffic"] as const;
+  const goal = goals.find((g) => g === str(formData, "goal")) ?? "reach";
+  const cap = int(formData, "frequency_cap");
+  let adId: string;
   try {
-    await P.createAdDraft(isPost ? { kind: "post", id } : { kind: "generation", id }, {
-      targetingOptionId: str(formData, "optionId") || null,
-      objective,
-      radius_km: num(formData, "radius_km"),
-      age_min: int(formData, "age_min"),
-      age_max: int(formData, "age_max"),
-      gender,
+    adId = await P.createAdDraft(isPost ? { kind: "post", id } : { kind: "generation", id }, {
+      audienceIds: formData.getAll("audience").map(String).filter(Boolean),
+      goal,
       daily_budget_try: int(formData, "daily_budget_try"),
       duration_days: int(formData, "duration_days"),
+      frequency_cap: Number.isFinite(cap) && cap > 0 ? cap : null,
     });
   } catch (e) {
     back(path, "err", errorMessage(e));
   }
-  back(path, "msg", "Reklam Meta'da DURAKLATILMIŞ olarak hazırlandı. Harcama başlamadı. Başlatmak için aşağıdan onay verin.");
+  back(`/campaigns/${adId}`, "msg", "Kampanya Meta'da DURAKLATILMIŞ olarak hazırlandı. Harcama başlamadı. Başlatmak için aşağıdan onay verin.");
+}
+
+export async function analyzeAd(formData: FormData) {
+  await requireAdmin();
+  const from = str(formData, "from") || "/campaigns";
+  try {
+    await P.analyzeAd(str(formData, "adId"));
+  } catch (e) {
+    back(from, "err", errorMessage(e));
+  }
+  back(from, "msg", "Claude sonuçları yorumladı.");
+}
+
+// ---------------------------------------------------------------------------
+// Kitleler
+// ---------------------------------------------------------------------------
+type R<T> = { ok: true; data: T } | { ok: false; error: string };
+async function wrap<T>(fn: () => Promise<T>): Promise<R<T>> {
+  await requireAdmin();
+  try {
+    return { ok: true, data: await fn() };
+  } catch (e) {
+    return { ok: false, error: errorMessage(e) };
+  }
+}
+
+export async function searchGeoAction(q: string) {
+  return wrap(() => meta.searchGeo(q));
+}
+export async function searchInterestsAction(q: string) {
+  return wrap(() => meta.searchInterests(q));
+}
+export async function suggestInterestsAction(names: string[]) {
+  return wrap(() => meta.suggestInterests(names));
+}
+export async function browseAction(cls: "life_events" | "behaviors") {
+  return wrap(() => meta.browseCategory(cls));
+}
+export async function estimateSpecAction(spec: unknown) {
+  return wrap(() => A.estimateSpec(spec));
+}
+export async function saveAudienceAction(o: { id?: string; name: string; description: string; spec: unknown }) {
+  return wrap(() => A.saveAudience(o));
+}
+
+export async function createPresetAction(formData: FormData) {
+  await requireAdmin();
+  const key = str(formData, "preset") as A.PresetKey;
+  if (!(key in A.PRESETS)) back("/audiences", "err", "Bilinmeyen strateji.");
+  try {
+    await A.createPreset(key);
+  } catch (e) {
+    back("/audiences", "err", `${A.PRESETS[key].name}: ${errorMessage(e)}`);
+  }
+  back("/audiences", "msg", `"${A.PRESETS[key].name}" kitlesi oluşturuldu.`);
+}
+
+export async function toggleAudience(formData: FormData) {
+  await requireAdmin();
+  const { error } = await db().from("audiences").update({ active: bool(formData, "active") }).eq("id", str(formData, "id"));
+  if (error) back("/audiences", "err", error.message);
+  back("/audiences", "msg", "Kaydedildi.");
+}
+
+export async function deleteAudience(formData: FormData) {
+  await requireAdmin();
+  const id = str(formData, "id");
+  const { data } = await db().from("ad_campaigns").select("id").contains("audience_ids", [id]).limit(1);
+  if (data?.length) back("/audiences", "err", "Bu kitle bir kampanyada kullanılmış; silmek yerine pasif yapın.");
+  const { error } = await db().from("audiences").delete().eq("id", id);
+  if (error) back("/audiences", "err", error.message);
+  back("/audiences", "msg", "Kitle silindi.");
+}
+
+export async function refreshAudienceEstimate(formData: FormData) {
+  await requireAdmin();
+  try {
+    await A.estimateAudience(str(formData, "id"));
+    await A.refreshCustomAudienceSizes();
+  } catch (e) {
+    back("/audiences", "err", errorMessage(e));
+  }
+  back("/audiences", "msg", "Kitle büyüklüğü güncellendi.");
 }
 
 export async function retryAd(formData: FormData) {
@@ -386,6 +454,8 @@ export async function saveSettings(formData: FormData) {
     max_daily_budget_try: int(formData, "max_daily_budget_try"),
     max_campaign_total_try: int(formData, "max_campaign_total_try"),
     max_campaign_days: int(formData, "max_campaign_days"),
+    instagram_username: str(formData, "instagram_username").replace(/^@/, ""),
+    frequency_cap_default: int(formData, "frequency_cap_default"),
     instagram_budget_share: int(formData, "instagram_budget_share"),
     updated_at: new Date().toISOString(),
   };

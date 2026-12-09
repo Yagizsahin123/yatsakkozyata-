@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { approve, publish, refreshStatus, regenerate, reject, resuggestTargeting, saveTexts } from "@/app/actions";
-import { AdBox, TargetingForm } from "@/components/AdPanels";
+import { approve, publish, refreshStatus, regenerate, reject, saveTexts } from "@/app/actions";
+import { AdBox, CampaignForm } from "@/components/AdPanels";
+import type { Audience } from "@/lib/audiences";
 import { Card } from "@/components/Card";
 import { Flash } from "@/components/Flash";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -13,7 +14,6 @@ import {
   type Generation,
   type ImageRow,
   type Publication,
-  type TargetingOption,
 } from "@/lib/data";
 import { getModel } from "@/lib/higgsfield";
 import { db } from "@/lib/supabase";
@@ -34,15 +34,15 @@ export default async function ContentPage({ params, searchParams }: PageProps<"/
   const g = gData as Generation;
   const s = await getSettings();
 
-  const [{ data: img }, { data: opts }, { data: pubs }, { data: ads }, { data: children }] = await Promise.all([
+  const [{ data: img }, { data: audData }, { data: pubs }, { data: ads }, { data: children }] = await Promise.all([
     g.image_id ? db().from("images").select("*").eq("id", g.image_id).maybeSingle() : Promise.resolve({ data: null }),
-    db().from("targeting_options").select("*").eq("generation_id", id).order("created_at"),
+    db().from("audiences").select("*").eq("active", true).order("created_at"),
     db().from("publications").select("*").eq("generation_id", id),
     db().from("ad_campaigns").select("*").eq("generation_id", id).order("created_at", { ascending: false }),
     db().from("generations").select("id,status,created_at").eq("parent_id", id),
   ]);
   const image = img as ImageRow | null;
-  const options = (opts ?? []) as TargetingOption[];
+  const audiences = (audData ?? []) as Audience[];
   const publications = (pubs ?? []) as Publication[];
   const adRows = (ads ?? []) as AdCampaign[];
 
@@ -233,37 +233,16 @@ export default async function ContentPage({ params, searchParams }: PageProps<"/
                 )}
               </Card>
 
-              <Card
-                title="2) Hedefleme önerileri"
-                actions={
-                  <form action={resuggestTargeting}>
-                    <input type="hidden" name="id" value={g.id} />
-                    <SubmitButton variant="secondary" pendingText="Hazırlanıyor…">Önerileri yeniden üret</SubmitButton>
-                  </form>
-                }
-              >
-                <p className="mb-3 text-xs text-gray-500">
-                  Değerleri dilediğiniz gibi değiştirebilirsiniz. Limitler: günlük en fazla {s.max_daily_budget_try} TL, toplam en
-                  fazla {s.max_campaign_total_try} TL, en fazla {s.max_campaign_days} gün. “Reklamı hazırla” Meta&apos;da{" "}
-                  <b>duraklatılmış</b> reklam oluşturur; para harcanmaz.
-                </p>
-                <div className="grid gap-4 xl:grid-cols-3">
-                  {options.map((o) => (
-                    <TargetingForm key={o.id} source="generation" id={g.id} o={o} hasWebsite={!!s.website_url} instagramShare={s.instagram_budget_share} />
-                  ))}
-                  <TargetingForm source="generation" id={g.id} hasWebsite={!!s.website_url} instagramShare={s.instagram_budget_share} />
-                </div>
-              </Card>
-
-              {adRows.length > 0 && (
-                <Card title="3) Reklamlar">
-                  <div className="space-y-4">
+              <Card title="2) Reklam kampanyası">
+                {adRows.length > 0 && (
+                  <div className="mb-4 space-y-2">
                     {adRows.map((ad) => (
-                      <AdBox key={ad.id} ad={ad} from={`/content/${g.id}`} />
+                      <AdBox key={ad.id} ad={ad} />
                     ))}
                   </div>
-                </Card>
-              )}
+                )}
+                <CampaignForm source="generation" id={g.id} isVideo audiences={audiences} settings={s} />
+              </Card>
             </>
           )}
         </div>

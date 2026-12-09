@@ -31,19 +31,3 @@ export function assertBudget(plan: BudgetPlan, s: Settings): void {
     );
   }
 }
-
-const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
-
-/** Claude'un önerdiği değerleri kesin limitlere sıkıştırır. */
-export function clampTargeting<
-  T extends { radius_km: number; age_min: number; age_max: number; daily_budget_try: number; duration_days: number },
->(o: T, s: Settings): T {
-  const radius = Math.round(clamp(o.radius_km, 1, 80) * 10) / 10;
-  let ageMin = Math.round(clamp(o.age_min, 18, 65));
-  let ageMax = Math.round(clamp(o.age_max, 18, 65));
-  if (ageMin > ageMax) [ageMin, ageMax] = [ageMax, ageMin];
-  const days = Math.round(clamp(o.duration_days, 1, s.max_campaign_days));
-  let daily = Math.round(clamp(o.daily_budget_try, 1, s.max_daily_budget_try));
-  if (daily * days > s.max_campaign_total_try) daily = Math.max(1, Math.floor(s.max_campaign_total_try / days));
-  return { ...o, radius_km: radius, age_min: ageMin, age_max: ageMax, duration_days: days, daily_budget_try: daily };
-}
